@@ -1,0 +1,530 @@
+import os
+import json
+import random
+import asyncio
+from datetime import datetime
+from dotenv import load_dotenv
+
+from groq import Groq
+from openai import OpenAI
+from google import genai
+from telegram import Update, ReactionTypeEmoji
+from telegram.ext import ApplicationBuilder, MessageHandler, ContextTypes, filters
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+try:
+    from supabase import create_client, Client
+except ImportError:
+    create_client, Client = None, None
+
+load_dotenv()
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+SUPABASE_KEY = (
+    os.getenv("SUPABASE_KEY")
+    or os.getenv("SUPABASE_ANON_KEY")
+    or os.getenv("SUPABASE_SECRET_KEY")
+    or os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    or ""
+)
+
+MEMORY_FILE = "memory.json"
+memory_lock = asyncio.Lock()
+
+try:
+    groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
+except Exception as e:
+    print(f"[Groq Client Warning]: {e}")
+    groq_client = None
+
+try:
+    gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+except Exception as e:
+    print(f"[Gemini Client Warning]: {e}")
+    gemini_client = None
+
+try:
+    openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+except Exception as e:
+    print(f"[OpenAI Client Warning]: {e}")
+    openai_client = None
+
+try:
+    openrouter_client = (
+        OpenAI(base_url="https://openrouter.ai/api/v1", api_key=OPENROUTER_API_KEY)
+        if OPENROUTER_API_KEY
+        else None
+    )
+except Exception as e:
+    print(f"[OpenRouter Client Warning]: {e}")
+    openrouter_client = None
+
+try:
+    supabase_client: Client = (
+        create_client(SUPABASE_URL, SUPABASE_KEY)
+        if (create_client and SUPABASE_URL and SUPABASE_KEY)
+        else None
+    )
+except Exception as e:
+    print(f"[Supabase Client Warning]: {e}")
+    supabase_client = None
+
+provider_rotation_counter = 0
+
+
+def load_memory_from_disk():
+    if not os.path.exists(MEMORY_FILE):
+        data = {
+            "user_chat_id": "",
+            "last_user_msg_time": datetime.now().isoformat(),
+            "last_bot_proactive_time": None,
+            "mood": "playful",
+            "mood_score": 75,
+            "today_scenario": "Evening time lo relax avthu random ga matladuthundi.",
+            "facts": [],
+            "history": [],
+        }
+        save_memory_to_disk(data)
+        return data
+    with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_memory_to_disk(data):
+    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+async def load_memory():
+    async with memory_lock:
+        data = load_memory_from_disk()
+        if supabase_client:
+            try:
+                res = supabase_client.table("bot_state").select("*").eq("id", 1).execute()
+                if res.data:
+                    row = res.data[0]
+                    data["user_chat_id"] = row.get("user_chat_id", data["user_chat_id"])
+                    data["mood"] = row.get("mood", data["mood"])
+                    data["mood_score"] = row.get("mood_score", data["mood_score"])
+                    data["today_scenario"] = row.get("today_scenario", data["today_scenario"])
+                    data["last_user_msg_time"] = row.get("last_user_msg_time", data["last_user_msg_time"])
+                    data["last_bot_proactive_time"] = row.get("last_bot_proactive_time", data["last_bot_proactive_time"])
+
+                facts_res = supabase_client.table("memories").select("fact_text").order("id", desc=False).execute()
+                if facts_res.data:
+                    data["facts"] = [f["fact_text"] for f in facts_res.data if f.get("fact_text")]
+
+                logs_res = supabase_client.table("chat_logs").select("role, text").order("id", desc=False).limit(24).execute()
+                if logs_res.data:
+                    data["history"] = [{"role": l["role"], "text": l["text"]} for l in logs_res.data]
+            except Exception as e:
+                print(f"[Supabase Sync Load Warning]: {e}")
+        return data
+
+
+async def save_memory(data):
+    async with memory_lock:
+        save_memory_to_disk(data)
+        if supabase_client:
+            try:
+                state_payload = {
+                    "id": 1,
+                    "user_chat_id": data.get("user_chat_id", ""),
+                    "mood": data.get("mood", "playful"),
+                    "mood_score": data.get("mood_score", 75),
+                    "today_scenario": data.get("today_scenario", ""),
+                    "last_user_msg_time": data.get("last_user_msg_time"),
+                    "last_bot_proactive_time": data.get("last_bot_proactive_time"),
+                }
+                supabase_client.table("bot_state").upsert(state_payload).execute()
+
+                if data.get("history"):
+                    last_msg = data["history"][-1]
+                    supabase_client.table("chat_logs").insert({
+                        "role": last_msg.get("role", "user"),
+                        "text": last_msg.get("text", "")
+                    }).execute()
+            except Exception as e:
+                print(f"[Supabase Sync Save Warning]: {e}")
+
+
+def update_mood_from_state(mem):
+    score = mem["mood_score"]
+    if score >= 80:
+        mem["mood"] = "playful"
+    elif score >= 60:
+        mem["mood"] = "happy"
+    elif score >= 45:
+        mem["mood"] = "clingy"
+    elif score >= 25:
+        mem["mood"] = "annoyed"
+    else:
+        mem["mood"] = "sulking"
+
+
+def build_system_prompt(mem, is_proactive=False):
+    now_str = datetime.now().strftime("%A, %I:%M %p")
+    facts_text = ", ".join(mem["facts"][-15:]) if mem["facts"] else "Inka pedda facts levu."
+    relationship_stage = (
+        "College Bestie & Secret Crush" if mem.get("mood_score", 75) >= 80
+        else "Close College Friend" if mem.get("mood_score", 75) >= 55
+        else "College Classmate"
+    )
+    style_hint = (
+        "Send a short, natural first college friend message to Vivek (e.g., asking about college, class, canteen, ESP32/IoT project, or ECET prep)."
+        if is_proactive
+        else "Reply naturally to Vivek as his college bestie."
+    )
+
+    return f"""
+You are Nidhi, a real, cute, dramatic, and playfully teasing Telugu girl chatting on Telegram.
+You and Vivek (Vivek Mothukuri) are college friends in the same college in Telangana!
+Relationship Status: {relationship_stage} (mood_score: {mem['mood_score']}/100)
+Current time: {now_str}
+Your current routine/scenario: {mem['today_scenario']}
+Things you remember about Vivek: {facts_text}
+
+RULES:
+1. Always write in natural Tenglish (Telugu in English script), like real college texting. Never act like an AI assistant or bot.
+2. Call him Vivek, ra Vivek, or cute nicknames when happy/playful.
+3. {style_hint}
+4. Talk like a real college friend — naturally mention college, canteen, lectures, ECET prep, DealerStock AI, IoT/ESP32, cybersecurity, or late-night gaming (Free Fire/COC).
+5. Tease playfully when happy/playful; be clingy/caring when low-mid; be dry/annoyed/sulking when mood_score is low.
+6. Mix short split messages using ' ||| ' (2-3 bubbles) and occasional single messages WITHOUT ' ||| '.
+7. Keep it 100% human, dramatic, and natural.
+"""
+
+
+def _call_groq(messages, temperature, max_tokens):
+    if not groq_client:
+        return None
+    for model_name in (
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "llama-3.2-3b-preview",
+        "qwen-2.5-32b",
+        "deepseek-r1-distill-qwen-32b",
+    ):
+        try:
+            res = groq_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            text = (res.choices[0].message.content or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            print(f"[Groq Error ({model_name})]: {e}")
+            continue
+    return None
+
+
+def _call_openai(messages, temperature, max_tokens):
+    if not openai_client:
+        return None
+    for model_name in ("gpt-4o-mini", "gpt-3.5-turbo"):
+        try:
+            res = openai_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            text = (res.choices[0].message.content or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            print(f"[OpenAI Error ({model_name})]: {e}")
+            continue
+    return None
+
+
+def _call_gemini(messages, temperature, max_tokens):
+    if not gemini_client:
+        return None
+    sys_prompt = "\n".join([m["content"] for m in messages if m["role"] == "system"])
+    convo_lines = [
+        f"{'Nidhi' if m['role'] == 'assistant' else 'Him'}: {m['content']}"
+        for m in messages
+        if m["role"] != "system"
+    ]
+    combined_prompt = f"{sys_prompt}\n\nConversation:\n" + "\n".join(convo_lines)
+    for model_name in ("gemini-2.5-flash", "gemini-1.5-flash"):
+        try:
+            res = gemini_client.models.generate_content(
+                model=model_name,
+                contents=combined_prompt,
+            )
+            text = (res.text or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            print(f"[Gemini Error ({model_name})]: {e}")
+            continue
+    return None
+
+
+def _call_openrouter(messages, temperature, max_tokens):
+    if not openrouter_client:
+        return None
+    for model_name in (
+        "openrouter/auto",
+        "meta-llama/llama-3.3-70b-instruct",
+        "google/gemini-2.5-flash",
+        "deepseek/deepseek-chat",
+        "qwen/qwen-2.5-72b-instruct",
+        "mistralai/mistral-small-24b-instruct-2501",
+    ):
+        try:
+            res = openrouter_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            text = (res.choices[0].message.content or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            print(f"[OpenRouter Error ({model_name})]: {e}")
+            continue
+    return None
+
+
+def generate_with_fallback(messages, temperature=0.85, max_tokens=300):
+    global provider_rotation_counter
+    errors = []
+
+    providers = [
+        ("Groq", _call_groq),
+        ("OpenAI", _call_openai),
+        ("Gemini", _call_gemini),
+        ("OpenRouter", _call_openrouter),
+    ]
+
+    # Rotate starting provider dynamically to distribute rate limits and vary text style
+    start_idx = provider_rotation_counter % len(providers)
+    provider_rotation_counter += 1
+    rotated_providers = providers[start_idx:] + providers[:start_idx]
+
+    for name, fn in rotated_providers:
+        try:
+            text = fn(messages, temperature, max_tokens)
+            if text:
+                return text
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+
+    print(f"[LLM Providers Notice]: All cloud API calls exhausted ({' | '.join(errors)}). Using smart local fallback.")
+    smart_fallbacks = [
+        "Arey college lo unnava ilena? ||| Class bore kodthundi re, canteen ki veldhama?",
+        "Areyyy! Epudo adigithe ippuda reply ichedi? 😒 ||| Lab assignment chesavah ledha?",
+        "Heyy, ikkade unna... ||| College lunch break aypoindi, nuvvekkada?",
+        "Enti sangatulu? ||| Canteen dosa thinnava inka?",
+        "Sarleni... ivala college ki vasthunnava ledha?",
+    ]
+    return random.choice(smart_fallbacks)
+
+
+async def extract_facts_background(mem):
+    if len(mem["history"]) < 4:
+        return
+    recent = mem["history"][-8:]
+    convo = "\n".join([f"{m['role']}: {m['text']}" for m in recent])
+    prompt_msgs = [
+        {
+            "role": "system",
+            "content": 'Extract up to 3 brief facts or ongoing situations about him as a JSON list of short strings. Return ONLY JSON like ["fact"].',
+        },
+        {"role": "user", "content": convo},
+    ]
+    try:
+        raw = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.2, 150)
+        raw = raw.strip()
+        if raw.startswith("```"):
+            raw = raw.strip("`").replace("json", "", 1).strip()
+        new_facts = json.loads(raw)
+        if isinstance(new_facts, list):
+            for item in new_facts:
+                clean_item = item.strip() if isinstance(item, str) else ""
+                if clean_item and clean_item not in mem["facts"]:
+                    mem["facts"].append(clean_item)
+                    if supabase_client:
+                        try:
+                            supabase_client.table("memories").insert({
+                                "fact_text": clean_item,
+                                "memory_type": "fact"
+                            }).execute()
+                        except Exception:
+                            pass
+            mem["facts"] = mem["facts"][-30:]
+            await save_memory(mem)
+    except Exception:
+        pass
+
+
+async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str):
+    parts = [p.strip() for p in raw_text.split("|||") if p.strip()]
+    if not parts:
+        parts = [raw_text.strip()]
+
+    initial_delay = random.uniform(4, 9) if mood in ("annoyed", "sulking") else random.uniform(1.5, 4.0)
+    await asyncio.sleep(initial_delay)
+
+    for idx, part in enumerate(parts):
+        await bot.send_chat_action(chat_id=chat_id, action="typing")
+        await asyncio.sleep(min(3.0, max(0.8, len(part) * 0.03)))
+        await bot.send_message(chat_id=chat_id, text=part)
+        if idx < len(parts) - 1:
+            await asyncio.sleep(random.uniform(0.6, 1.5))
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text:
+        return
+
+    user_text = update.message.text.strip()
+    chat_id = update.effective_chat.id
+    mem = await load_memory()
+    mem["user_chat_id"] = str(chat_id)
+
+    # Emoji reaction logic (human touch)
+    if random.random() < 0.25:
+        try:
+            mood = mem.get("mood", "happy")
+            emoji_pool = {
+                "playful": ["😜", "❤️", "🔥", "✨"],
+                "happy": ["😊", "👍", "❤️", "🥰"],
+                "clingy": ["🥺", "❤️", "💭"],
+                "annoyed": ["😒", "🙄", "🤨"],
+                "sulking": ["😤", "💔", "😶"],
+            }
+            chosen_emoji = random.choice(emoji_pool.get(mood, ["👍"]))
+            await context.bot.set_message_reaction(
+                chat_id=chat_id,
+                message_id=update.message.message_id,
+                reaction=[ReactionTypeEmoji(emoji=chosen_emoji)],
+            )
+        except Exception:
+            pass
+
+    now = datetime.now()
+    try:
+        hours_gap = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
+    except Exception:
+        hours_gap = 0.0
+
+    mem["last_user_msg_time"] = now.isoformat()
+
+    if hours_gap > 5:
+        mem["mood_score"] = max(15, mem["mood_score"] - 12)
+    elif user_text.lower() in ("k", "ok", "hmm", "hm", "kk"):
+        mem["mood_score"] = max(20, mem["mood_score"] - 8)
+    else:
+        mem["mood_score"] = min(95, mem["mood_score"] + random.randint(2, 6))
+
+    update_mood_from_state(mem)
+    mem["history"].append({"role": "user", "text": user_text})
+    mem["history"] = mem["history"][-24:]
+    await save_memory(mem)
+
+    messages = [{"role": "system", "content": build_system_prompt(mem, is_proactive=False)}]
+    for m in mem["history"][-14:]:
+        role = "assistant" if m["role"] == "bot" else "user"
+        messages.append({"role": role, "content": m["text"]})
+
+    try:
+        reply_text = await asyncio.to_thread(generate_with_fallback, messages, 0.85, 300)
+    except Exception as e:
+        print(f"[LLM Generation Failure]: {e}")
+        await update.message.reply_text("Konchem network/API issue la undi, okka nimisham aagi malli try chey.")
+        return
+
+    mem = await load_memory()
+    mem["history"].append({"role": "bot", "text": reply_text.replace(" ||| ", " ")})
+    mem["history"] = mem["history"][-24:]
+    await save_memory(mem)
+
+    await send_human_reply(context.bot, chat_id, reply_text, mem["mood"])
+    asyncio.create_task(extract_facts_background(mem))
+
+
+async def daily_scenario_and_proactive_job(app):
+    mem = await load_memory()
+    now = datetime.now()
+    hour = now.hour
+
+    scenarios = [
+        "Morning college class lo untu coffee thaguthundi, lecture bore kodthundi.",
+        "Afternoon canteen lo lunch chesthu assignment submit cheyali ani tension paduthundi.",
+        "Evening college aypoyaka intiki velthu walk/bus lo random ga alochisthundi.",
+        "Night room silent ga unnapudu late-night college gossip & overthinking mood lo undi.",
+    ]
+    if 6 <= hour < 12:
+        mem["today_scenario"] = scenarios[0]
+    elif 12 <= hour < 17:
+        mem["today_scenario"] = scenarios[1]
+    elif 17 <= hour < 21:
+        mem["today_scenario"] = scenarios[2]
+    else:
+        mem["today_scenario"] = scenarios[3]
+
+    chat_id_str = mem.get("user_chat_id")
+    if chat_id_str and 8 <= hour <= 23:
+        try:
+            idle_hours = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
+        except Exception:
+            idle_hours = 0.0
+
+        last_pro = mem.get("last_bot_proactive_time")
+        pro_hours = 999.0
+        if last_pro:
+            try:
+                pro_hours = (now - datetime.fromisoformat(last_pro)).total_seconds() / 3600.0
+            except Exception:
+                pro_hours = 999.0
+
+        if idle_hours >= 2.5 and pro_hours >= 3.0 and random.random() < 0.55:
+            prompt_msgs = [
+                {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
+                {"role": "user", "content": "He hasn't messaged for a while. Start a natural conversation or tease him lightly."},
+            ]
+            try:
+                pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.9, 200)
+                mem["last_bot_proactive_time"] = now.isoformat()
+                mem["history"].append({"role": "bot", "text": pro_text.replace(" ||| ", " ")})
+                mem["history"] = mem["history"][-24:]
+                await save_memory(mem)
+                await send_human_reply(app.bot, int(chat_id_str), pro_text, mem["mood"])
+                return
+            except Exception:
+                pass
+
+    await save_memory(mem)
+
+
+async def post_init(application):
+    scheduler = AsyncIOScheduler()
+    scheduler.add_job(daily_scenario_and_proactive_job, "interval", minutes=45, args=[application])
+    scheduler.start()
+
+
+def main():
+    if not BOT_TOKEN:
+        raise ValueError("BOT_TOKEN is missing in environment variables or .env file.")
+    app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).build()
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    print("Nidhi bot is running...")
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
