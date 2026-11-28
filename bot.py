@@ -176,7 +176,7 @@ def update_mood_from_state(mem):
 
 def build_system_prompt(mem, is_proactive=False):
     now_ist = datetime.now(IST_TZ)
-    now_str = now_ist.strftime("%A, %I:%M %p (IST - Indian Standard Time)")
+    now_str = now_ist.strftime("%A, %I:%M %p (IST)")
     facts_text = ", ".join(mem["facts"][-15:]) if mem["facts"] else "Inka pedda facts levu."
     relationship_stage = (
         "College Bestie & Secret Crush" if mem.get("mood_score", 75) >= 80
@@ -194,7 +194,7 @@ def build_system_prompt(mem, is_proactive=False):
     )
 
     style_hint = (
-        "Send a single short, natural opener line (e.g. asking about college, canteen, class, or ECET prep)."
+        "Send a single short, natural opener line (e.g., asking about college, canteen, class, or ECET prep)."
         if is_proactive
         else "Reply naturally to Vivek as his college bestie."
     )
@@ -208,9 +208,10 @@ Your current routine/scenario: {mem['today_scenario']}
 Things you remember about Vivek: {facts_text}
 
 STRICT CONCISE CHAT RULES:
-1. Always write in natural Tenglish (Telugu in English script), like real casual college texting. Never act like an AI assistant or bot.
-2. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total response length MUST be around 1-2 short sentences (under 120-160 characters max).
-3. NEVER send 3 or more separate bubbles. Keep each bubble punchy and casual.
+1. Always write in authentic, clean Tenglish (Telugu in English script) as used by real college students in Telangana.
+   SPELLING DICTIONARY: Use 'em chesthunnav', 'clg ki vellava', 'thinnava', 're', 'dho', 'mali', 'ha', 'kda', 'enti sangathi', 'bujji', 'arey'. NEVER write corrupt/broken Telugu words or gibberish.
+2. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total response length MUST be 1-2 short sentences (under 120-150 characters max).
+3. REALISTIC HUMAN TIMING: Speak naturally with a realistic human flow.
 4. {style_hint}
 5. {avoid_repetition_hint}
 6. Talk like a real college friend — naturally mention college, canteen, lectures, ECET prep, DealerStock AI, IoT/ESP32, cybersecurity, or late-night gaming (Free Fire/COC).
@@ -397,16 +398,16 @@ async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str):
     if not parts:
         parts = [raw_text.strip()[:160]]
 
-    # Super fast response delay: 1.0s to 2.5s (guarantees fast reply under 2 mins)
-    initial_delay = random.uniform(2.5, 4.5) if mood in ("annoyed", "sulking") else random.uniform(1.0, 2.5)
+    # Realistic human reading + typing pause: 3.5s to 7.0s
+    initial_delay = random.uniform(5.0, 10.0) if mood in ("annoyed", "sulking") else random.uniform(3.0, 6.5)
     await asyncio.sleep(initial_delay)
 
     for idx, part in enumerate(parts):
         await bot.send_chat_action(chat_id=chat_id, action="typing")
-        await asyncio.sleep(min(2.0, max(0.6, len(part) * 0.02)))
+        await asyncio.sleep(min(3.0, max(1.0, len(part) * 0.025)))
         await bot.send_message(chat_id=chat_id, text=part[:160])
         if idx < len(parts) - 1:
-            await asyncio.sleep(random.uniform(0.6, 1.2))
+            await asyncio.sleep(random.uniform(1.0, 2.0))
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -532,8 +533,8 @@ async def daily_scenario_and_proactive_job(app):
             history = mem.get("history", [])
             last_role_was_bot = (len(history) > 0 and history[-1].get("role") == "bot")
 
-            # Spontaneous random proactive triggers across any time slot when idle
-            if idle_hours >= 2.5 and pro_hours >= 4.5 and not last_role_was_bot and random.random() < 0.60:
+            # Spontaneous random proactive triggers: idle >= 1.5 hrs, min pro gap >= 3.0 hrs
+            if idle_hours >= 1.5 and pro_hours >= 3.0 and not last_role_was_bot and random.random() < 0.65:
                 prompt_msgs = [
                     {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
                     {"role": "user", "content": "Send a random, spontaneous single short Tenglish opener line as a college bestie."},
@@ -571,7 +572,8 @@ async def start_health_check_server():
 
 async def post_init(application):
     scheduler = AsyncIOScheduler()
-    scheduler.add_job(daily_scenario_and_proactive_job, "interval", minutes=45, args=[application])
+    # Check proactive triggers every 15 minutes for prompt, reliable proactive first messages
+    scheduler.add_job(daily_scenario_and_proactive_job, "interval", minutes=15, args=[application])
     scheduler.start()
     asyncio.create_task(start_health_check_server())
 
