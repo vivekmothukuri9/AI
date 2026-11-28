@@ -43,19 +43,19 @@ user_last_reply_time = {}
 try:
     groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 except Exception as e:
-    print(f"[Groq Client Warning]: {e}")
+    print(f"[Groq Client Warning]: {e}", flush=True)
     groq_client = None
 
 try:
     gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 except Exception as e:
-    print(f"[Gemini Client Warning]: {e}")
+    print(f"[Gemini Client Warning]: {e}", flush=True)
     gemini_client = None
 
 try:
     openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 except Exception as e:
-    print(f"[OpenAI Client Warning]: {e}")
+    print(f"[OpenAI Client Warning]: {e}", flush=True)
     openai_client = None
 
 try:
@@ -65,7 +65,7 @@ try:
         else None
     )
 except Exception as e:
-    print(f"[OpenRouter Client Warning]: {e}")
+    print(f"[OpenRouter Client Warning]: {e}", flush=True)
     openrouter_client = None
 
 try:
@@ -75,7 +75,7 @@ try:
         else None
     )
 except Exception as e:
-    print(f"[Supabase Client Warning]: {e}")
+    print(f"[Supabase Client Warning]: {e}", flush=True)
     supabase_client = None
 
 provider_rotation_counter = 0
@@ -127,7 +127,7 @@ async def load_memory():
                 if logs_res.data:
                     data["history"] = [{"role": l["role"], "text": l["text"]} for l in logs_res.data]
             except Exception as e:
-                print(f"[Supabase Sync Load Warning]: {e}")
+                print(f"[Supabase Sync Load Warning]: {e}", flush=True)
         return data
 
 
@@ -154,7 +154,7 @@ async def save_memory(data):
                         "text": last_msg.get("text", "")
                     }).execute()
             except Exception as e:
-                print(f"[Supabase Sync Save Warning]: {e}")
+                print(f"[Supabase Sync Save Warning]: {e}", flush=True)
 
 
 def update_mood_from_state(mem):
@@ -217,7 +217,7 @@ STRICT CONCISE CHAT RULES:
 
 def _call_groq(messages, temperature, max_tokens):
     if not groq_client:
-        return None
+        return None, None
     for model_name in (
         "llama-3.3-70b-versatile",
         "llama-3.1-8b-instant",
@@ -234,16 +234,16 @@ def _call_groq(messages, temperature, max_tokens):
             )
             text = (res.choices[0].message.content or "").strip()
             if text:
-                return text
+                return text, model_name
         except Exception as e:
-            print(f"[Groq Error ({model_name})]: {e}")
+            print(f"[Groq Error ({model_name})]: {e}", flush=True)
             continue
-    return None
+    return None, None
 
 
 def _call_openai(messages, temperature, max_tokens):
     if not openai_client:
-        return None
+        return None, None
     for model_name in ("gpt-4o-mini", "gpt-3.5-turbo"):
         try:
             res = openai_client.chat.completions.create(
@@ -254,16 +254,16 @@ def _call_openai(messages, temperature, max_tokens):
             )
             text = (res.choices[0].message.content or "").strip()
             if text:
-                return text
+                return text, model_name
         except Exception as e:
-            print(f"[OpenAI Error ({model_name})]: {e}")
+            print(f"[OpenAI Error ({model_name})]: {e}", flush=True)
             continue
-    return None
+    return None, None
 
 
 def _call_gemini(messages, temperature, max_tokens):
     if not gemini_client:
-        return None
+        return None, None
     sys_prompt = "\n".join([m["content"] for m in messages if m["role"] == "system"])
     convo_lines = [
         f"{'Nidhi' if m['role'] == 'assistant' else 'Him'}: {m['content']}"
@@ -279,16 +279,16 @@ def _call_gemini(messages, temperature, max_tokens):
             )
             text = (res.text or "").strip()
             if text:
-                return text
+                return text, model_name
         except Exception as e:
-            print(f"[Gemini Error ({model_name})]: {e}")
+            print(f"[Gemini Error ({model_name})]: {e}", flush=True)
             continue
-    return None
+    return None, None
 
 
 def _call_openrouter(messages, temperature, max_tokens):
     if not openrouter_client:
-        return None
+        return None, None
     for model_name in (
         "openrouter/auto",
         "meta-llama/llama-3.3-70b-instruct",
@@ -306,11 +306,11 @@ def _call_openrouter(messages, temperature, max_tokens):
             )
             text = (res.choices[0].message.content or "").strip()
             if text:
-                return text
+                return text, model_name
         except Exception as e:
-            print(f"[OpenRouter Error ({model_name})]: {e}")
+            print(f"[OpenRouter Error ({model_name})]: {e}", flush=True)
             continue
-    return None
+    return None, None
 
 
 def generate_with_fallback(messages, temperature=0.85, max_tokens=200):
@@ -330,13 +330,16 @@ def generate_with_fallback(messages, temperature=0.85, max_tokens=200):
 
     for name, fn in rotated_providers:
         try:
-            text = fn(messages, temperature, max_tokens)
+            text, model_used = fn(messages, temperature, max_tokens)
             if text:
+                print(f"[LLM Provider Selected]: Answered by {name} (Model: {model_used})", flush=True)
                 return text
         except Exception as e:
-            errors.append(f"{name}: {e}")
+            err_msg = f"{name}: {e}"
+            print(f"[LLM Fallback Warning]: {err_msg}", flush=True)
+            errors.append(err_msg)
 
-    print(f"[LLM Providers Notice]: All cloud API calls exhausted ({' | '.join(errors)}). Using smart local fallback.")
+    print(f"[LLM Providers Notice]: All cloud API calls exhausted ({' | '.join(errors)}). Using smart local fallback.", flush=True)
     smart_fallbacks = [
         "Arey college lo unnava ilena? ||| Class bore kodthundi re, canteen ki veldhama?",
         "Areyyy! Epudo adigithe ippuda reply ichedi? 😒 ||| Lab assignment chesavah ledha?",
@@ -376,12 +379,12 @@ async def extract_facts_background(mem):
                                 "fact_text": clean_item,
                                 "memory_type": "fact"
                             }).execute()
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            print(f"[Fact Extraction Supabase Warning]: {e}", flush=True)
             mem["facts"] = mem["facts"][-30:]
             await save_memory(mem)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[Fact Extraction Error]: {e}", flush=True)
 
 
 async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str):
@@ -407,6 +410,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     chat_id = update.effective_chat.id
     user_text = update.message.text.strip()
+
+    print(f"[Telegram Message Received]: Chat ID: {chat_id} | Text: {user_text}", flush=True)
 
     if chat_id not in user_debounce_locks:
         user_debounce_locks[chat_id] = asyncio.Lock()
@@ -437,8 +442,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     message_id=update.message.message_id,
                     reaction=[ReactionTypeEmoji(emoji=chosen_emoji)],
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[Emoji Reaction Warning]: {e}", flush=True)
 
         now = datetime.now()
         try:
@@ -468,7 +473,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             reply_text = await asyncio.to_thread(generate_with_fallback, messages, 0.85, 200)
         except Exception as e:
-            print(f"[LLM Generation Failure]: {e}")
+            print(f"[LLM Generation Failure]: {e}", flush=True)
             reply_text = "Arey Nidhi ikkade unna ||| Konchem busy ga unna, nuvvu em chesthunnav?"
 
         mem = await load_memory()
@@ -504,7 +509,6 @@ async def daily_scenario_and_proactive_job(app):
 
     chat_id_str = mem.get("user_chat_id")
     if chat_id_str:
-        # Quiet hours check: Do NOT send proactive messages between 23:30 and 06:30
         is_quiet_hours = (hour == 23 and minute >= 30) or (0 <= hour < 6) or (hour == 6 and minute < 30)
         if not is_quiet_hours:
             try:
@@ -520,11 +524,9 @@ async def daily_scenario_and_proactive_job(app):
                 except Exception:
                     pro_hours = 999.0
 
-            # Follow-up check: If user has NOT replied to previous message, do NOT send another proactive follow-up
             history = mem.get("history", [])
             last_role_was_bot = (len(history) > 0 and history[-1].get("role") == "bot")
 
-            # Min 6-8 hours gap & max 1-2 per day
             if idle_hours >= 4.0 and pro_hours >= 7.0 and not last_role_was_bot and random.random() < 0.50:
                 prompt_msgs = [
                     {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
@@ -540,7 +542,7 @@ async def daily_scenario_and_proactive_job(app):
                     await send_human_reply(app.bot, int(chat_id_str), pro_text, mem["mood"])
                     return
                 except Exception as e:
-                    print(f"[Proactive Job Error]: {e}")
+                    print(f"[Proactive Job Error]: {e}", flush=True)
 
     await save_memory(mem)
 
@@ -558,7 +560,7 @@ async def start_health_check_server():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    print(f"Health check HTTP web server running on port {port}")
+    print(f"Health check HTTP web server running on port {port}", flush=True)
 
 
 async def post_init(application):
@@ -573,7 +575,7 @@ def main():
         raise ValueError("BOT_TOKEN is missing in environment variables or .env file.")
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    print("Nidhi bot is running...")
+    print("Nidhi bot is running and polling Telegram...", flush=True)
     app.run_polling()
 
 
