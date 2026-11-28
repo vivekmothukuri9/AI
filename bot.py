@@ -426,19 +426,30 @@ async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str, is_cold:
     if not parts:
         parts = [raw_text.strip()[:160]]
 
-    # Realistic human reading + typing delay:
-    # Cold/dry replies or annoyed mood take 18s - 45s. Normal replies take 8s - 20s.
+    # Dynamic human delay simulating real online/offline human texting patterns
+    rand_val = random.random()
     if is_cold or mood in ("annoyed", "sulking"):
-        initial_delay = random.uniform(18.0, 45.0)
+        if rand_val < 0.40:
+            delay = random.uniform(25.0, 75.0)  # 25s - 1.25m
+        else:
+            delay = random.uniform(120.0, 480.0)  # 2m - 8m
     else:
-        initial_delay = random.uniform(8.0, 20.0)
+        if rand_val < 0.35:
+            delay = random.uniform(12.0, 35.0)  # 12s - 35s active chat
+        elif rand_val < 0.80:
+            delay = random.uniform(75.0, 240.0)  # 1.25m - 4m busy pause
+        else:
+            delay = random.uniform(300.0, 720.0)  # 5m - 12m offline pause
 
-    typing_lead_time = min(5.0, initial_delay * 0.4)
-    await asyncio.sleep(initial_delay - typing_lead_time)
+    print(f"[Human Offline/Online Delay]: Pausing {int(delay)} seconds before sending to Chat ID {chat_id}...", flush=True)
+
+    typing_lead = min(4.5, max(2.0, len(parts[0]) * 0.03))
+    silent_pause = max(0.0, delay - typing_lead)
+    await asyncio.sleep(silent_pause)
 
     for idx, part in enumerate(parts):
         await bot.send_chat_action(chat_id=chat_id, action="typing")
-        await asyncio.sleep(typing_lead_time + min(3.0, max(1.0, len(part) * 0.025)))
+        await asyncio.sleep(typing_lead + min(3.0, max(1.0, len(part) * 0.025)))
         await bot.send_message(chat_id=chat_id, text=part[:160])
         if idx < len(parts) - 1:
             await asyncio.sleep(random.uniform(1.2, 2.5))
@@ -465,26 +476,36 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         mem = await load_memory()
         mem["user_chat_id"] = str(chat_id)
 
-        # Check if previous bot message was a conversation closer (goodnight/bye/paduko)
+        # Check context wrap-up (goodnight/bye/paduko/busy/work/kaluddam)
         history = mem.get("history", [])
         last_bot_msg = ""
+        last_user_msg = ""
         for item in reversed(history):
-            if item.get("role") == "bot":
+            if item.get("role") == "bot" and not last_bot_msg:
                 last_bot_msg = item.get("text", "").lower()
-                break
+            elif item.get("role") == "user" and not last_user_msg:
+                last_user_msg = item.get("text", "").lower()
 
-        bye_keywords = ["good night", "gn", "goodnight", "bye", "paduko", "sare paduko", "kaluddam", "tc", "take care"]
-        bot_said_bye = any(kw in last_bot_msg for kw in bye_keywords)
-        is_cold_user_text = user_text.lower() in ("ok", "haa", "ha", "k", "hmm", "hm", "kk", "good night", "gn", "bye", "tc")
+        wrap_keywords = [
+            "good night", "gn", "goodnight", "bye", "paduko", "sare paduko",
+            "kaluddam", "tc", "take care", "sare ra", "sare bye", "vostha",
+            "tarvatha matladam", "work undi", "busy", "sleeping", "baye"
+        ]
+        conversation_was_wrapped = (
+            any(kw in last_bot_msg for kw in wrap_keywords)
+            or any(kw in last_user_msg for kw in wrap_keywords)
+        )
+        is_cold_user_text = user_text.lower() in ("ok", "haa", "ha", "k", "hmm", "hm", "kk", "good night", "gn", "bye", "tc", "sare", "hlo")
 
-        # CONVERSATION EXIT RULE: If Nidhi already said goodnight/bye and user gives a cold/short acknowledgment, DO NOT REPLY!
-        if bot_said_bye and is_cold_user_text:
-            print(f"[Conversation Exit]: Nidhi already said bye/goodnight and user acknowledged ('{user_text}'). Ending turn cleanly.", flush=True)
+        # CONVERSATION EXIT RULE: If conversation reached wrap-up / bye and user gives a cold acknowledgment ("haa"/"ok"):
+        # DO NOT REPLY AT ALL! Leave it on read / react with single emoji and go offline.
+        if conversation_was_wrapped and is_cold_user_text:
+            print(f"[Conversation Context Wrapped]: Chat reached wrap-up and user acknowledged ('{user_text}'). Going offline cleanly.", flush=True)
             try:
                 await context.bot.set_message_reaction(
                     chat_id=chat_id,
                     message_id=update.message.message_id,
-                    reaction=[ReactionTypeEmoji(emoji="❤️")],
+                    reaction=[ReactionTypeEmoji(emoji="❤️" if random.random() < 0.5 else "👍")],
                 )
             except Exception as e:
                 print(f"[Emoji Reaction Warning]: {e}", flush=True)
