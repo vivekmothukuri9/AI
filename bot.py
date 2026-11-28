@@ -107,6 +107,20 @@ def save_memory_to_disk(data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+def parse_iso_datetime(dt_str):
+    if not dt_str:
+        return datetime.now(IST_TZ)
+    try:
+        dt = datetime.fromisoformat(dt_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=IST_TZ)
+        else:
+            dt = dt.astimezone(IST_TZ)
+        return dt
+    except Exception:
+        return datetime.now(IST_TZ)
+
+
 async def load_memory():
     async with memory_lock:
         data = load_memory_from_disk()
@@ -115,12 +129,18 @@ async def load_memory():
                 res = supabase_client.table("bot_state").select("*").eq("id", 1).execute()
                 if res.data:
                     row = res.data[0]
-                    data["user_chat_id"] = row.get("user_chat_id", data["user_chat_id"])
-                    data["mood"] = row.get("mood", data["mood"])
-                    data["mood_score"] = row.get("mood_score", data["mood_score"])
-                    data["today_scenario"] = row.get("today_scenario", data["today_scenario"])
-                    data["last_user_msg_time"] = row.get("last_user_msg_time", data["last_user_msg_time"])
-                    data["last_bot_proactive_time"] = row.get("last_bot_proactive_time", data["last_bot_proactive_time"])
+                    if row.get("user_chat_id"):
+                        data["user_chat_id"] = str(row["user_chat_id"])
+                    if row.get("mood"):
+                        data["mood"] = row["mood"]
+                    if row.get("mood_score"):
+                        data["mood_score"] = row["mood_score"]
+                    if row.get("today_scenario"):
+                        data["today_scenario"] = row["today_scenario"]
+                    if row.get("last_user_msg_time"):
+                        data["last_user_msg_time"] = row["last_user_msg_time"]
+                    if row.get("last_bot_proactive_time"):
+                        data["last_bot_proactive_time"] = row["last_bot_proactive_time"]
 
                 facts_res = supabase_client.table("memories").select("fact_text").order("id", desc=False).execute()
                 if facts_res.data:
@@ -131,6 +151,9 @@ async def load_memory():
                     data["history"] = [{"role": l["role"], "text": l["text"]} for l in logs_res.data]
             except Exception as e:
                 print(f"[Supabase Sync Load Warning]: {e}", flush=True)
+
+        if not data.get("user_chat_id"):
+            data["user_chat_id"] = "8999981074"
         return data
 
 
@@ -588,26 +611,27 @@ async def daily_scenario_and_proactive_job(app):
         mem["today_scenario"] = random.choice(DYNAMIC_REAL_LIFE_SCENARIOS["night"])
 
     chat_id_str = mem.get("user_chat_id")
+    if not chat_id_str or chat_id_str == "":
+        chat_id_str = "8999981074"
+        mem["user_chat_id"] = chat_id_str
+
     if chat_id_str:
         is_quiet_hours = (hour == 23 and minute >= 30) or (0 <= hour < 6) or (hour == 6 and minute < 30)
         if not is_quiet_hours:
-            try:
-                idle_hours = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
-            except Exception:
-                idle_hours = 0.0
+            last_user_dt = parse_iso_datetime(mem.get("last_user_msg_time"))
+            idle_hours = (now - last_user_dt).total_seconds() / 3600.0
 
-            last_pro = mem.get("last_bot_proactive_time")
-            pro_hours = 999.0
-            if last_pro:
-                try:
-                    pro_hours = (now - datetime.fromisoformat(last_pro)).total_seconds() / 3600.0
-                except Exception:
-                    pro_hours = 999.0
+            last_pro_str = mem.get("last_bot_proactive_time")
+            if last_pro_str:
+                last_pro_dt = parse_iso_datetime(last_pro_str)
+                pro_hours = (now - last_pro_dt).total_seconds() / 3600.0
+            else:
+                pro_hours = 999.0
 
-            print(f"[Proactive Job Check]: Idle: {idle_hours:.2f} hrs | Proactive Gap: {pro_hours:.2f} hrs | Hour: {hour}:{minute}", flush=True)
+            print(f"[Proactive Job Check]: Chat ID: {chat_id_str} | Idle: {idle_hours:.2f} hrs | Proactive Gap: {pro_hours:.2f} hrs | Time: {hour}:{minute}", flush=True)
 
-            # Trigger proactive message reliably when user is idle for >= 1.5 hours and last proactive was >= 2.5 hours ago
-            if idle_hours >= 1.5 and pro_hours >= 2.5:
+            # Trigger proactive message reliably when user is idle for >= 1.0 hour and last proactive was >= 2.0 hours ago
+            if idle_hours >= 1.0 and pro_hours >= 2.0:
                 prompt_msgs = [
                     {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
                     {"role": "user", "content": "You haven't talked in a while. Send a short, cute, flirty Tenglish opener line as his girlfriend."},
@@ -619,7 +643,7 @@ async def daily_scenario_and_proactive_job(app):
                     mem["history"].append({"role": "bot", "text": pro_text})
                     mem["history"] = mem["history"][-24:]
                     await save_memory(mem)
-                    print(f"[Proactive Opener Sent]: {pro_text}", flush=True)
+                    print(f"[Proactive Opener Sent to {chat_id_str}]: {pro_text}", flush=True)
                     await send_human_reply(app.bot, int(chat_id_str), pro_text, mem["mood"])
                     return
                 except Exception as e:
