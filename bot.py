@@ -574,11 +574,22 @@ async def post_init(application):
 
 def main():
     if not BOT_TOKEN:
-        raise ValueError("BOT_TOKEN is missing in environment variables or .env file.")
+        print("[CRITICAL ERROR]: BOT_TOKEN is missing! Check Render Environment Variables.", flush=True)
+        return
+
+    print("Starting Nidhi Telegram Bot application...", flush=True)
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    print("Nidhi bot is running and polling Telegram...", flush=True)
-    app.run_polling()
+
+    while True:
+        try:
+            print("Nidhi bot polling started on Telegram...", flush=True)
+            app.run_polling(drop_pending_updates=True)
+            break
+        except Exception as e:
+            print(f"[Polling Error]: {e}. Retrying in 10 seconds...", flush=True)
+            import time
+            time.sleep(10)
 
 
 if __name__ == "__main__":
