@@ -578,18 +578,18 @@ def main():
         return
 
     print("Starting Nidhi Telegram Bot application...", flush=True)
+
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    while True:
-        try:
-            print("Nidhi bot polling started on Telegram...", flush=True)
-            app.run_polling(drop_pending_updates=True)
-            break
-        except Exception as e:
-            print(f"[Polling Error]: {e}. Retrying in 10 seconds...", flush=True)
-            import time
-            time.sleep(10)
+    print("Nidhi bot polling started on Telegram...", flush=True)
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
