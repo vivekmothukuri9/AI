@@ -3,7 +3,10 @@ import json
 import random
 import asyncio
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
+
+IST_TZ = ZoneInfo("Asia/Kolkata")
 
 from aiohttp import web
 from groq import Groq
@@ -85,7 +88,7 @@ def load_memory_from_disk():
     if not os.path.exists(MEMORY_FILE):
         data = {
             "user_chat_id": "",
-            "last_user_msg_time": datetime.now().isoformat(),
+            "last_user_msg_time": datetime.now(IST_TZ).isoformat(),
             "last_bot_proactive_time": None,
             "mood": "playful",
             "mood_score": 75,
@@ -172,7 +175,8 @@ def update_mood_from_state(mem):
 
 
 def build_system_prompt(mem, is_proactive=False):
-    now_str = datetime.now().strftime("%A, %I:%M %p")
+    now_ist = datetime.now(IST_TZ)
+    now_str = now_ist.strftime("%A, %I:%M %p (IST - Indian Standard Time)")
     facts_text = ", ".join(mem["facts"][-15:]) if mem["facts"] else "Inka pedda facts levu."
     relationship_stage = (
         "College Bestie & Secret Crush" if mem.get("mood_score", 75) >= 80
@@ -446,7 +450,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception as e:
                 print(f"[Emoji Reaction Warning]: {e}", flush=True)
 
-        now = datetime.now()
+        now = datetime.now(IST_TZ)
         try:
             hours_gap = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
         except Exception:
@@ -489,7 +493,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def daily_scenario_and_proactive_job(app):
     mem = await load_memory()
-    now = datetime.now()
+    now = datetime.now(IST_TZ)
     hour = now.hour
     minute = now.minute
 
