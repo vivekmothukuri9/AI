@@ -430,18 +430,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         mem = await load_memory()
         mem["user_chat_id"] = str(chat_id)
 
-        # Emoji reaction logic (human touch, ~25% probability)
-        if random.random() < 0.25:
+        # Emoji reaction logic (human touch, sparse ~12% probability, wide pool)
+        if random.random() < 0.12:
             try:
                 mood = mem.get("mood", "happy")
                 emoji_pool = {
-                    "playful": ["😜", "❤️", "🔥", "✨"],
-                    "happy": ["😊", "👍", "❤️", "🥰"],
-                    "clingy": ["🥺", "❤️", "💭"],
-                    "annoyed": ["😒", "🙄", "🤨"],
-                    "sulking": ["😤", "💔", "😶"],
+                    "playful": ["😜", "❤️", "🔥", "✨", "🎉", "🤩", "🙈", "💯", "🤣"],
+                    "happy": ["😊", "👍", "❤️", "🥰", "👏", "😃", "👀", "✨"],
+                    "clingy": ["🥺", "❤️", "💭", "🤗", "✨"],
+                    "annoyed": ["😒", "🙄", "🤨", "🥱", "🤦"],
+                    "sulking": ["😤", "💔", "😶", "🤐"],
                 }
-                chosen_emoji = random.choice(emoji_pool.get(mood, ["👍"]))
+                chosen_emoji = random.choice(emoji_pool.get(mood, ["👍", "❤️", "🤣", "🔥"]))
                 await context.bot.set_message_reaction(
                     chat_id=chat_id,
                     message_id=update.message.message_id,
