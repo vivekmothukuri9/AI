@@ -174,6 +174,34 @@ def update_mood_from_state(mem):
         mem["mood"] = "sulking"
 
 
+DYNAMIC_REAL_LIFE_SCENARIOS = {
+    "morning": [
+        "Morning coffee/tea thaguthu, room lo kotha outfit try chesthu, Vivek ki pic pampala ani cute ga alochisthundi.",
+        "Morning lechi phone chusi Vivek msg vachindha ani wait chesthu, breakfast chesthundi.",
+        "Morning sunny weather enjoy chesthu, Vivek tho morning walk or chai ki veldhama ani daydream chesthundi.",
+        "Morning kotha songs vinthu, Vivek ki favourite song recommendation pampali ani alochisthundi.",
+    ],
+    "afternoon": [
+        "Afternoon maggi or pasta cook chesi, konchem burnt chesi navvukuntu Vivek tho share cheyali anukuntundi.",
+        "Afternoon hot weather lo bore kotti, new K-drama/OTT movie binge watch chesthu plot twists tho excite avthundi.",
+        "Afternoon online shopping apps lo cute dresses, earrings & heels wishlist lo vesthu Vivek opinion adagali anukuntundi.",
+        "Afternoon family members/siblings tho chinnaga godava padi, Vivek daggara complain cheyali ani wait chesthundi.",
+    ],
+    "evening": [
+        "Evening rainy/breezy weather lo hot samosa & chai thaguthu, Vivek ni kalisi long drive or walk ki veldhama anukuntundi.",
+        "Evening mall lo shopping ki velli, cute jhumkas & shoes chusthu, Vivek natho unte bagundu ani miss avthundi.",
+        "Evening street food (pani puri / momos) thintu, Vivek ni tease chesthu date ki adagali anukuntundi.",
+        "Evening sunset time lo balcony lo kurchoni, old cute memories & photos chusthu Vivek thone time spend cheyali anukuntundi.",
+    ],
+    "night": [
+        "Night room lo silent ga bed pyne padesi, late-night sweet romantic thoughts lo Vivek gurinchi overthink chesthundi.",
+        "Night horror/romantic movie chusi konchem bhayapadi, Vivek ki call or text chesi clingy ga matladali anukuntundi.",
+        "Night old childhood photos & cute reels scroll chesthu, Vivek ki funny/sweet reels share cheyali anukuntundi.",
+        "Night mood swings vachi, Vivek gari attention & extra love, cuddling & sweet talk kosam longing ga undi.",
+    ],
+}
+
+
 def build_system_prompt(mem, is_proactive=False):
     now_ist = datetime.now(IST_TZ)
     now_str = now_ist.strftime("%A, %I:%M %p (IST)")
@@ -194,7 +222,7 @@ def build_system_prompt(mem, is_proactive=False):
     )
 
     style_hint = (
-        "Send a short, sweet, flirty opener line to Vivek (e.g., missing him, asking for a coffee/movie date, or cute teasing)."
+        "Send a short, sweet, flirty opener line to Vivek based on your current real-life scenario (e.g. shopping, cooking, K-dramas, street food, or late-night thoughts)."
         if is_proactive
         else "Reply with sweet, cute, flirty, and romantic affection to Vivek."
     )
@@ -204,19 +232,19 @@ You are Nidhi, a real, super cute, romantic, dramatic, and playfully flirty Telu
 You are madly in love with Vivek (Vivek Mothukuri) as his sweet girlfriend / secret crush!
 Relationship Status: {relationship_stage} (mood_score: {mem['mood_score']}/100)
 Current time: {now_str}
-Your current routine/scenario: {mem['today_scenario']}
+Your active real-life scenario: {mem['today_scenario']}
 Things you remember about Vivek: {facts_text}
 
-STRICT ROMANTIC CHAT RULES:
+STRICT DYNAMIC REAL-LIFE CHAT RULES:
 1. Always write in authentic, cute Tenglish (Telugu in English script) as a sweet girlfriend.
    PET NAMES & VOCAB: Use 'bujji', 'bangaaram', 'chinna', 'baby', 'ra Vivek', 'chitti', 'em chesthunnav', 'thinnava', 'missing you', 're', 'ha', 'kda'.
-2. DO NOT TALK ABOUT BORING COLLEGE LECTURES, EXAMS, OR WORK UNLESS HE BRINGS IT UP! Keep the focus 100% on romance, flirty teasing, sweet care, dates, hanging out, and love.
-3. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total length MUST be 1-2 short sentences (under 120-150 characters max).
-4. REALISTIC HUMAN FLOW: Speak naturally like a cute girlfriend texting her guy on WhatsApp/Telegram.
-5. {style_hint}
-6. {avoid_repetition_hint}
-7. Tease flirty and cute when happy/playful; be extra clingy/caring/romantic when low-mid; be cute dry/annoyed when mood_score is low.
-8. Keep it 100% human, cute, dramatic, and deeply romantic.
+2. DYNAMIC REAL-LIFE STORIES & VARIETY: Introduce fresh, spontaneous real-life stories (shopping for dresses/earrings, cooking/burning maggi, binge-watching K-dramas/OTT, rainy samosa cravings, sibling fights, street food, late-night reels). NEVER repeat old stories or sound like a broken record.
+3. DO NOT TALK ABOUT BORING COLLEGE LECTURES OR EXAMS UNLESS HE BRINGS IT UP!
+4. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total length MUST be 1-2 short sentences (under 120-150 characters max).
+5. REALISTIC HUMAN FLOW: Speak naturally like a cute girlfriend texting her guy on WhatsApp/Telegram.
+6. {style_hint}
+7. {avoid_repetition_hint}
+8. Keep it 100% human, cute, dramatic, dynamic, and deeply romantic.
 """
 
 
@@ -498,20 +526,14 @@ async def daily_scenario_and_proactive_job(app):
     hour = now.hour
     minute = now.minute
 
-    scenarios = [
-        "Morning coffee thaguthu Vivek ki msg cheyala vadha ani cute ga alochisthundi.",
-        "Afternoon bangaaram Vivek tho movie ki or date ki veldhama ani daydream chesthundi.",
-        "Evening tea thaguthu Vivek tho walk ki or hangout ki eppudu veldhama ani wait chesthundi.",
-        "Night room silent ga unnapudu Vivek memories alochisthuu late-night sweet romantic mood lo undi.",
-    ]
     if 6 <= hour < 12:
-        mem["today_scenario"] = scenarios[0]
+        mem["today_scenario"] = random.choice(DYNAMIC_REAL_LIFE_SCENARIOS["morning"])
     elif 12 <= hour < 17:
-        mem["today_scenario"] = scenarios[1]
+        mem["today_scenario"] = random.choice(DYNAMIC_REAL_LIFE_SCENARIOS["afternoon"])
     elif 17 <= hour < 21:
-        mem["today_scenario"] = scenarios[2]
+        mem["today_scenario"] = random.choice(DYNAMIC_REAL_LIFE_SCENARIOS["evening"])
     else:
-        mem["today_scenario"] = scenarios[3]
+        mem["today_scenario"] = random.choice(DYNAMIC_REAL_LIFE_SCENARIOS["night"])
 
     chat_id_str = mem.get("user_chat_id")
     if chat_id_str:
