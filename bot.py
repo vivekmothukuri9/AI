@@ -393,15 +393,16 @@ async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str):
     if not parts:
         parts = [raw_text.strip()[:160]]
 
-    initial_delay = random.uniform(3.0, 7.0) if mood in ("annoyed", "sulking") else random.uniform(1.2, 3.2)
+    # Super fast response delay: 1.0s to 2.5s (guarantees fast reply under 2 mins)
+    initial_delay = random.uniform(2.5, 4.5) if mood in ("annoyed", "sulking") else random.uniform(1.0, 2.5)
     await asyncio.sleep(initial_delay)
 
     for idx, part in enumerate(parts):
         await bot.send_chat_action(chat_id=chat_id, action="typing")
-        await asyncio.sleep(min(2.5, max(0.8, len(part) * 0.025)))
+        await asyncio.sleep(min(2.0, max(0.6, len(part) * 0.02)))
         await bot.send_message(chat_id=chat_id, text=part[:160])
         if idx < len(parts) - 1:
-            await asyncio.sleep(random.uniform(0.8, 1.8))
+            await asyncio.sleep(random.uniform(0.6, 1.2))
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -419,8 +420,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     async with user_debounce_locks[chat_id]:
         now_ts = datetime.now().timestamp()
         last_ts = user_last_reply_time.get(chat_id, 0)
-        if now_ts - last_ts < 2.5:
-            await asyncio.sleep(2.5 - (now_ts - last_ts))
+        if now_ts - last_ts < 2.0:
+            await asyncio.sleep(2.0 - (now_ts - last_ts))
 
         mem = await load_memory()
         mem["user_chat_id"] = str(chat_id)
@@ -527,10 +528,11 @@ async def daily_scenario_and_proactive_job(app):
             history = mem.get("history", [])
             last_role_was_bot = (len(history) > 0 and history[-1].get("role") == "bot")
 
-            if idle_hours >= 4.0 and pro_hours >= 7.0 and not last_role_was_bot and random.random() < 0.50:
+            # Spontaneous random proactive triggers across any time slot when idle
+            if idle_hours >= 2.5 and pro_hours >= 4.5 and not last_role_was_bot and random.random() < 0.60:
                 prompt_msgs = [
                     {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
-                    {"role": "user", "content": "He hasn't messaged for a while. Send a single short, casual Tenglish opener line."},
+                    {"role": "user", "content": "Send a random, spontaneous single short Tenglish opener line as a college bestie."},
                 ]
                 try:
                     pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
