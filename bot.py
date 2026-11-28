@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime
 from dotenv import load_dotenv
 
+from aiohttp import web
 from groq import Groq
 from openai import OpenAI
 from google import genai
@@ -36,6 +37,8 @@ SUPABASE_KEY = (
 
 MEMORY_FILE = "memory.json"
 memory_lock = asyncio.Lock()
+user_debounce_locks = {}
+user_last_reply_time = {}
 
 try:
     groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -176,8 +179,18 @@ def build_system_prompt(mem, is_proactive=False):
         else "Close College Friend" if mem.get("mood_score", 75) >= 55
         else "College Classmate"
     )
+
+    recent_bot_lines = [
+        m["text"] for m in mem.get("history", [])[-6:] if m.get("role") == "bot"
+    ]
+    avoid_repetition_hint = (
+        f"Do NOT repeat these recent phrases: {recent_bot_lines[-3:]}"
+        if recent_bot_lines
+        else ""
+    )
+
     style_hint = (
-        "Send a short, natural first college friend message to Vivek (e.g., asking about college, class, canteen, ESP32/IoT project, or ECET prep)."
+        "Send a single short, natural opener line (e.g. asking about college, canteen, class, or ECET prep)."
         if is_proactive
         else "Reply naturally to Vivek as his college bestie."
     )
@@ -190,14 +203,15 @@ Current time: {now_str}
 Your current routine/scenario: {mem['today_scenario']}
 Things you remember about Vivek: {facts_text}
 
-RULES:
-1. Always write in natural Tenglish (Telugu in English script), like real college texting. Never act like an AI assistant or bot.
-2. Call him Vivek, ra Vivek, or cute nicknames when happy/playful.
-3. {style_hint}
-4. Talk like a real college friend — naturally mention college, canteen, lectures, ECET prep, DealerStock AI, IoT/ESP32, cybersecurity, or late-night gaming (Free Fire/COC).
-5. Tease playfully when happy/playful; be clingy/caring when low-mid; be dry/annoyed/sulking when mood_score is low.
-6. Mix short split messages using ' ||| ' (2-3 bubbles) and occasional single messages WITHOUT ' ||| '.
-7. Keep it 100% human, dramatic, and natural.
+STRICT CONCISE CHAT RULES:
+1. Always write in natural Tenglish (Telugu in English script), like real casual college texting. Never act like an AI assistant or bot.
+2. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total response length MUST be around 1-2 short sentences (under 120-160 characters max).
+3. NEVER send 3 or more separate bubbles. Keep each bubble punchy and casual.
+4. {style_hint}
+5. {avoid_repetition_hint}
+6. Talk like a real college friend — naturally mention college, canteen, lectures, ECET prep, DealerStock AI, IoT/ESP32, cybersecurity, or late-night gaming (Free Fire/COC).
+7. Tease playfully when happy/playful; be clingy/caring when low-mid; be dry/annoyed/sulking when mood_score is low.
+8. Keep it 100% human, dramatic, and natural.
 """
 
 
@@ -299,7 +313,7 @@ def _call_openrouter(messages, temperature, max_tokens):
     return None
 
 
-def generate_with_fallback(messages, temperature=0.85, max_tokens=300):
+def generate_with_fallback(messages, temperature=0.85, max_tokens=200):
     global provider_rotation_counter
     errors = []
 
@@ -310,7 +324,6 @@ def generate_with_fallback(messages, temperature=0.85, max_tokens=300):
         ("OpenRouter", _call_openrouter),
     ]
 
-    # Rotate starting provider dynamically to distribute rate limits and vary text style
     start_idx = provider_rotation_counter % len(providers)
     provider_rotation_counter += 1
     rotated_providers = providers[start_idx:] + providers[:start_idx]
@@ -347,7 +360,7 @@ async def extract_facts_background(mem):
         {"role": "user", "content": convo},
     ]
     try:
-        raw = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.2, 150)
+        raw = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.2, 120)
         raw = raw.strip()
         if raw.startswith("```"):
             raw = raw.strip("`").replace("json", "", 1).strip()
@@ -373,94 +386,106 @@ async def extract_facts_background(mem):
 
 async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str):
     parts = [p.strip() for p in raw_text.split("|||") if p.strip()]
+    parts = parts[:2]  # Max 2 bubbles strictly
     if not parts:
-        parts = [raw_text.strip()]
+        parts = [raw_text.strip()[:160]]
 
-    initial_delay = random.uniform(4, 9) if mood in ("annoyed", "sulking") else random.uniform(1.5, 4.0)
+    initial_delay = random.uniform(3.0, 7.0) if mood in ("annoyed", "sulking") else random.uniform(1.2, 3.2)
     await asyncio.sleep(initial_delay)
 
     for idx, part in enumerate(parts):
         await bot.send_chat_action(chat_id=chat_id, action="typing")
-        await asyncio.sleep(min(3.0, max(0.8, len(part) * 0.03)))
-        await bot.send_message(chat_id=chat_id, text=part)
+        await asyncio.sleep(min(2.5, max(0.8, len(part) * 0.025)))
+        await bot.send_message(chat_id=chat_id, text=part[:160])
         if idx < len(parts) - 1:
-            await asyncio.sleep(random.uniform(0.6, 1.5))
+            await asyncio.sleep(random.uniform(0.8, 1.8))
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
         return
 
-    user_text = update.message.text.strip()
     chat_id = update.effective_chat.id
-    mem = await load_memory()
-    mem["user_chat_id"] = str(chat_id)
+    user_text = update.message.text.strip()
 
-    # Emoji reaction logic (human touch)
-    if random.random() < 0.25:
+    if chat_id not in user_debounce_locks:
+        user_debounce_locks[chat_id] = asyncio.Lock()
+
+    async with user_debounce_locks[chat_id]:
+        now_ts = datetime.now().timestamp()
+        last_ts = user_last_reply_time.get(chat_id, 0)
+        if now_ts - last_ts < 2.5:
+            await asyncio.sleep(2.5 - (now_ts - last_ts))
+
+        mem = await load_memory()
+        mem["user_chat_id"] = str(chat_id)
+
+        # Emoji reaction logic (human touch, ~25% probability)
+        if random.random() < 0.25:
+            try:
+                mood = mem.get("mood", "happy")
+                emoji_pool = {
+                    "playful": ["😜", "❤️", "🔥", "✨"],
+                    "happy": ["😊", "👍", "❤️", "🥰"],
+                    "clingy": ["🥺", "❤️", "💭"],
+                    "annoyed": ["😒", "🙄", "🤨"],
+                    "sulking": ["😤", "💔", "😶"],
+                }
+                chosen_emoji = random.choice(emoji_pool.get(mood, ["👍"]))
+                await context.bot.set_message_reaction(
+                    chat_id=chat_id,
+                    message_id=update.message.message_id,
+                    reaction=[ReactionTypeEmoji(emoji=chosen_emoji)],
+                )
+            except Exception:
+                pass
+
+        now = datetime.now()
         try:
-            mood = mem.get("mood", "happy")
-            emoji_pool = {
-                "playful": ["😜", "❤️", "🔥", "✨"],
-                "happy": ["😊", "👍", "❤️", "🥰"],
-                "clingy": ["🥺", "❤️", "💭"],
-                "annoyed": ["😒", "🙄", "🤨"],
-                "sulking": ["😤", "💔", "😶"],
-            }
-            chosen_emoji = random.choice(emoji_pool.get(mood, ["👍"]))
-            await context.bot.set_message_reaction(
-                chat_id=chat_id,
-                message_id=update.message.message_id,
-                reaction=[ReactionTypeEmoji(emoji=chosen_emoji)],
-            )
+            hours_gap = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
         except Exception:
-            pass
+            hours_gap = 0.0
 
-    now = datetime.now()
-    try:
-        hours_gap = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
-    except Exception:
-        hours_gap = 0.0
+        mem["last_user_msg_time"] = now.isoformat()
 
-    mem["last_user_msg_time"] = now.isoformat()
+        if hours_gap > 5:
+            mem["mood_score"] = max(15, mem["mood_score"] - 12)
+        elif user_text.lower() in ("k", "ok", "hmm", "hm", "kk"):
+            mem["mood_score"] = max(20, mem["mood_score"] - 8)
+        else:
+            mem["mood_score"] = min(95, mem["mood_score"] + random.randint(2, 6))
 
-    if hours_gap > 5:
-        mem["mood_score"] = max(15, mem["mood_score"] - 12)
-    elif user_text.lower() in ("k", "ok", "hmm", "hm", "kk"):
-        mem["mood_score"] = max(20, mem["mood_score"] - 8)
-    else:
-        mem["mood_score"] = min(95, mem["mood_score"] + random.randint(2, 6))
+        update_mood_from_state(mem)
+        mem["history"].append({"role": "user", "text": user_text})
+        mem["history"] = mem["history"][-24:]
+        await save_memory(mem)
 
-    update_mood_from_state(mem)
-    mem["history"].append({"role": "user", "text": user_text})
-    mem["history"] = mem["history"][-24:]
-    await save_memory(mem)
+        messages = [{"role": "system", "content": build_system_prompt(mem, is_proactive=False)}]
+        for m in mem["history"][-10:]:
+            role = "assistant" if m["role"] == "bot" else "user"
+            messages.append({"role": role, "content": m["text"]})
 
-    messages = [{"role": "system", "content": build_system_prompt(mem, is_proactive=False)}]
-    for m in mem["history"][-14:]:
-        role = "assistant" if m["role"] == "bot" else "user"
-        messages.append({"role": role, "content": m["text"]})
+        try:
+            reply_text = await asyncio.to_thread(generate_with_fallback, messages, 0.85, 200)
+        except Exception as e:
+            print(f"[LLM Generation Failure]: {e}")
+            reply_text = "Arey Nidhi ikkade unna ||| Konchem busy ga unna, nuvvu em chesthunnav?"
 
-    try:
-        reply_text = await asyncio.to_thread(generate_with_fallback, messages, 0.85, 300)
-    except Exception as e:
-        print(f"[LLM Generation Failure]: {e}")
-        await update.message.reply_text("Konchem network/API issue la undi, okka nimisham aagi malli try chey.")
-        return
+        mem = await load_memory()
+        mem["history"].append({"role": "bot", "text": reply_text.replace(" ||| ", " ")})
+        mem["history"] = mem["history"][-24:]
+        await save_memory(mem)
 
-    mem = await load_memory()
-    mem["history"].append({"role": "bot", "text": reply_text.replace(" ||| ", " ")})
-    mem["history"] = mem["history"][-24:]
-    await save_memory(mem)
-
-    await send_human_reply(context.bot, chat_id, reply_text, mem["mood"])
-    asyncio.create_task(extract_facts_background(mem))
+        user_last_reply_time[chat_id] = datetime.now().timestamp()
+        await send_human_reply(context.bot, chat_id, reply_text, mem["mood"])
+        asyncio.create_task(extract_facts_background(mem))
 
 
 async def daily_scenario_and_proactive_job(app):
     mem = await load_memory()
     now = datetime.now()
     hour = now.hour
+    minute = now.minute
 
     scenarios = [
         "Morning college class lo untu coffee thaguthundi, lecture bore kodthundi.",
@@ -478,43 +503,69 @@ async def daily_scenario_and_proactive_job(app):
         mem["today_scenario"] = scenarios[3]
 
     chat_id_str = mem.get("user_chat_id")
-    if chat_id_str and 8 <= hour <= 23:
-        try:
-            idle_hours = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
-        except Exception:
-            idle_hours = 0.0
-
-        last_pro = mem.get("last_bot_proactive_time")
-        pro_hours = 999.0
-        if last_pro:
+    if chat_id_str:
+        # Quiet hours check: Do NOT send proactive messages between 23:30 and 06:30
+        is_quiet_hours = (hour == 23 and minute >= 30) or (0 <= hour < 6) or (hour == 6 and minute < 30)
+        if not is_quiet_hours:
             try:
-                pro_hours = (now - datetime.fromisoformat(last_pro)).total_seconds() / 3600.0
+                idle_hours = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
             except Exception:
-                pro_hours = 999.0
+                idle_hours = 0.0
 
-        if idle_hours >= 2.5 and pro_hours >= 3.0 and random.random() < 0.55:
-            prompt_msgs = [
-                {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
-                {"role": "user", "content": "He hasn't messaged for a while. Start a natural conversation or tease him lightly."},
-            ]
-            try:
-                pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.9, 200)
-                mem["last_bot_proactive_time"] = now.isoformat()
-                mem["history"].append({"role": "bot", "text": pro_text.replace(" ||| ", " ")})
-                mem["history"] = mem["history"][-24:]
-                await save_memory(mem)
-                await send_human_reply(app.bot, int(chat_id_str), pro_text, mem["mood"])
-                return
-            except Exception:
-                pass
+            last_pro = mem.get("last_bot_proactive_time")
+            pro_hours = 999.0
+            if last_pro:
+                try:
+                    pro_hours = (now - datetime.fromisoformat(last_pro)).total_seconds() / 3600.0
+                except Exception:
+                    pro_hours = 999.0
+
+            # Follow-up check: If user has NOT replied to previous message, do NOT send another proactive follow-up
+            history = mem.get("history", [])
+            last_role_was_bot = (len(history) > 0 and history[-1].get("role") == "bot")
+
+            # Min 6-8 hours gap & max 1-2 per day
+            if idle_hours >= 4.0 and pro_hours >= 7.0 and not last_role_was_bot and random.random() < 0.50:
+                prompt_msgs = [
+                    {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
+                    {"role": "user", "content": "He hasn't messaged for a while. Send a single short, casual Tenglish opener line."},
+                ]
+                try:
+                    pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
+                    pro_text = pro_text.split("|||")[0].strip()[:140]
+                    mem["last_bot_proactive_time"] = now.isoformat()
+                    mem["history"].append({"role": "bot", "text": pro_text})
+                    mem["history"] = mem["history"][-24:]
+                    await save_memory(mem)
+                    await send_human_reply(app.bot, int(chat_id_str), pro_text, mem["mood"])
+                    return
+                except Exception as e:
+                    print(f"[Proactive Job Error]: {e}")
 
     await save_memory(mem)
+
+
+async def health_check_handler(request):
+    return web.Response(text="Nidhi Telegram Bot is running and healthy!")
+
+
+async def start_health_check_server():
+    port = int(os.getenv("PORT", "8080"))
+    app = web.Application()
+    app.router.add_get("/", health_check_handler)
+    app.router.add_get("/health", health_check_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    print(f"Health check HTTP web server running on port {port}")
 
 
 async def post_init(application):
     scheduler = AsyncIOScheduler()
     scheduler.add_job(daily_scenario_and_proactive_job, "interval", minutes=45, args=[application])
     scheduler.start()
+    asyncio.create_task(start_health_check_server())
 
 
 def main():
