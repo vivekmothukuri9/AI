@@ -604,14 +604,13 @@ async def daily_scenario_and_proactive_job(app):
                 except Exception:
                     pro_hours = 999.0
 
-            history = mem.get("history", [])
-            last_role_was_bot = (len(history) > 0 and history[-1].get("role") == "bot")
+            print(f"[Proactive Job Check]: Idle: {idle_hours:.2f} hrs | Proactive Gap: {pro_hours:.2f} hrs | Hour: {hour}:{minute}", flush=True)
 
-            # Spontaneous random proactive triggers: idle >= 1.5 hrs, min pro gap >= 3.0 hrs
-            if idle_hours >= 1.5 and pro_hours >= 3.0 and not last_role_was_bot and random.random() < 0.65:
+            # Trigger proactive message reliably when user is idle for >= 1.5 hours and last proactive was >= 2.5 hours ago
+            if idle_hours >= 1.5 and pro_hours >= 2.5:
                 prompt_msgs = [
                     {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
-                    {"role": "user", "content": "Send a random, spontaneous single short Tenglish opener line as a college bestie."},
+                    {"role": "user", "content": "You haven't talked in a while. Send a short, cute, flirty Tenglish opener line as his girlfriend."},
                 ]
                 try:
                     pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
@@ -620,6 +619,7 @@ async def daily_scenario_and_proactive_job(app):
                     mem["history"].append({"role": "bot", "text": pro_text})
                     mem["history"] = mem["history"][-24:]
                     await save_memory(mem)
+                    print(f"[Proactive Opener Sent]: {pro_text}", flush=True)
                     await send_human_reply(app.bot, int(chat_id_str), pro_text, mem["mood"])
                     return
                 except Exception as e:
@@ -646,8 +646,8 @@ async def start_health_check_server():
 
 async def post_init(application):
     scheduler = AsyncIOScheduler()
-    # Check proactive triggers every 15 minutes for prompt, reliable proactive first messages
-    scheduler.add_job(daily_scenario_and_proactive_job, "interval", minutes=15, args=[application])
+    # Check proactive triggers every 10 minutes for reliable proactive messaging
+    scheduler.add_job(daily_scenario_and_proactive_job, "interval", minutes=10, args=[application])
     scheduler.start()
     asyncio.create_task(start_health_check_server())
 
