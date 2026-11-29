@@ -684,15 +684,22 @@ def main():
 
     try:
         loop = asyncio.get_event_loop()
-    except RuntimeError:
+    except Exception:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
 
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    print("Nidhi bot polling started on Telegram...", flush=True)
-    app.run_polling(drop_pending_updates=True)
+    while True:
+        try:
+            print("Nidhi bot polling started on Telegram...", flush=True)
+            app.run_polling(drop_pending_updates=True, stop_signals=None)
+            break
+        except Exception as e:
+            print(f"[Polling Conflict/Error]: {e}. Waiting 15 seconds before reconnecting...", flush=True)
+            import time
+            time.sleep(15)
 
 
 if __name__ == "__main__":
