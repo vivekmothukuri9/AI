@@ -42,6 +42,8 @@ MEMORY_FILE = "memory.json"
 memory_lock = asyncio.Lock()
 user_debounce_locks = {}
 user_last_reply_time = {}
+user_msg_buffers = {}
+user_buffer_tasks = {}
 
 try:
     groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -448,7 +450,14 @@ async def extract_facts_background(mem_snapshot):
         print(f"[Fact Extraction Error]: {e}", flush=True)
 
 
-async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str, is_cold: bool = False):
+async def send_human_reply(
+    bot,
+    chat_id: int,
+    raw_text: str,
+    mood: str,
+    is_cold: bool = False,
+    reply_to_message_id: int = None
+):
     parts = [p.strip() for p in raw_text.split("|||") if p.strip()]
     parts = parts[:2]  # Max 2 bubbles strictly
     if not parts:
@@ -466,22 +475,32 @@ async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str, is_cold:
     silent_pause = max(0.0, delay - typing_lead)
     await asyncio.sleep(silent_pause)
 
+    # Allow Nidhi to occasionally reply/quote user's message (~35% chance or when replying to quoted text)
+    should_reply_quote = (reply_to_message_id is not None) and (random.random() < 0.35)
+
     for idx, part in enumerate(parts):
         await bot.send_chat_action(chat_id=chat_id, action="typing")
         await asyncio.sleep(typing_lead + min(2.5, max(0.8, len(part) * 0.02)))
-        await bot.send_message(chat_id=chat_id, text=part[:160])
+
+        msg_kwargs = {"chat_id": chat_id, "text": part[:160]}
+        if idx == 0 and should_reply_quote:
+            msg_kwargs["reply_to_message_id"] = reply_to_message_id
+
+        await bot.send_message(**msg_kwargs)
         if idx < len(parts) - 1:
             await asyncio.sleep(random.uniform(1.0, 2.0))
 
 
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.message.text:
+async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await asyncio.sleep(3.5)
+    except asyncio.CancelledError:
         return
 
-    chat_id = update.effective_chat.id
-    user_text = update.message.text.strip()
-
-    print(f"[Telegram Message Received]: Chat ID: {chat_id} | Text: {user_text}", flush=True)
+    buffer = user_msg_buffers.get(chat_id, [])
+    user_msg_buffers[chat_id] = []
+    if not buffer:
+        return
 
     if chat_id not in user_debounce_locks:
         user_debounce_locks[chat_id] = asyncio.Lock()
@@ -494,6 +513,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         mem = await load_memory()
         mem["user_chat_id"] = str(chat_id)
+
+        latest_item = buffer[-1]
+        latest_msg_id = latest_item["msg_id"]
+
+        joined_user_text = " | ".join([item["text"] for item in buffer])
+        combined_raw_text = " | ".join([item["raw_text"] for item in buffer])
+
+        print(f"[Multi-Message Debounce]: Joined {len(buffer)} messages for Chat ID {chat_id}: '{joined_user_text}'", flush=True)
 
         # Check context wrap-up (goodnight/bye/paduko/busy/work/kaluddam)
         history = mem.get("history", [])
@@ -514,16 +541,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             any(kw in last_bot_msg for kw in wrap_keywords)
             or any(kw in last_user_msg for kw in wrap_keywords)
         )
-        is_cold_user_text = user_text.lower() in ("ok", "haa", "ha", "k", "hmm", "hm", "kk", "good night", "gn", "bye", "tc", "sare", "hlo")
+        is_cold_user_text = combined_raw_text.lower().strip() in ("ok", "haa", "ha", "k", "hmm", "hm", "kk", "good night", "gn", "bye", "tc", "sare", "hlo")
 
-        # CONVERSATION EXIT RULE: If conversation reached wrap-up / bye and user gives a cold acknowledgment ("haa"/"ok"):
-        # DO NOT REPLY AT ALL! Leave it on read / react with single emoji and go offline.
+        # CONVERSATION EXIT RULE
         if conversation_was_wrapped and is_cold_user_text:
-            print(f"[Conversation Context Wrapped]: Chat reached wrap-up and user acknowledged ('{user_text}'). Going offline cleanly.", flush=True)
+            print(f"[Conversation Context Wrapped]: Chat reached wrap-up and user acknowledged ('{combined_raw_text}'). Going offline cleanly.", flush=True)
             try:
                 await context.bot.set_message_reaction(
                     chat_id=chat_id,
-                    message_id=update.message.message_id,
+                    message_id=latest_msg_id,
                     reaction=[ReactionTypeEmoji(emoji="❤️" if random.random() < 0.5 else "👍")],
                 )
             except Exception as e:
@@ -544,7 +570,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 chosen_emoji = random.choice(emoji_pool.get(mood, ["👍", "❤️", "🤣", "🔥"]))
                 await context.bot.set_message_reaction(
                     chat_id=chat_id,
-                    message_id=update.message.message_id,
+                    message_id=latest_msg_id,
                     reaction=[ReactionTypeEmoji(emoji=chosen_emoji)],
                 )
             except Exception as e:
@@ -567,7 +593,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             mem["mood_score"] = min(95, mem["mood_score"] + random.randint(2, 6))
 
         update_mood_from_state(mem)
-        mem["history"].append({"role": "user", "text": user_text})
+        mem["history"].append({"role": "user", "text": joined_user_text})
         mem["history"] = mem["history"][-24:]
         await save_memory(mem)
 
@@ -588,8 +614,52 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await save_memory(mem)
 
         user_last_reply_time[chat_id] = datetime.now().timestamp()
-        await send_human_reply(context.bot, chat_id, reply_text, mem["mood"], is_cold=is_cold_user_text)
+        await send_human_reply(
+            context.bot,
+            chat_id,
+            reply_text,
+            mem["mood"],
+            is_cold=is_cold_user_text,
+            reply_to_message_id=latest_msg_id
+        )
         asyncio.create_task(extract_facts_background(mem))
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text:
+        return
+
+    chat_id = update.effective_chat.id
+    msg_id = update.message.message_id
+    raw_user_text = update.message.text.strip()
+
+    # Quoted message context extraction if user quoted/replied to an earlier message
+    quoted_info = ""
+    if update.message.reply_to_message:
+        reply_msg = update.message.reply_to_message
+        quoted_body = (reply_msg.text or reply_msg.caption or "").strip()
+        if quoted_body:
+            quoted_info = f'[Replying to message: "{quoted_body[:80]}"] '
+
+    full_text_entry = f"{quoted_info}{raw_user_text}"
+    print(f"[Telegram Message Received]: Chat ID: {chat_id} | Text: {full_text_entry}", flush=True)
+
+    if chat_id not in user_msg_buffers:
+        user_msg_buffers[chat_id] = []
+
+    user_msg_buffers[chat_id].append({
+        "msg_id": msg_id,
+        "text": full_text_entry,
+        "raw_text": raw_user_text,
+    })
+
+    # Reset 3.5s debounce timer if user is still typing rapid messages
+    if chat_id in user_buffer_tasks and not user_buffer_tasks[chat_id].done():
+        user_buffer_tasks[chat_id].cancel()
+
+    user_buffer_tasks[chat_id] = asyncio.create_task(
+        process_buffered_messages(chat_id, context)
+    )
 
 
 async def daily_scenario_and_proactive_job(app):
