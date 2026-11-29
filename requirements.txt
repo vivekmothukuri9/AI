@@ -7,3 +7,5 @@ python-dotenv==1.0.1
 supabase==2.10.0
 aiohttp==3.10.10
 httpx==0.27.2
+edge-tts==6.1.15
+duckduckgo-search>=7.0.0

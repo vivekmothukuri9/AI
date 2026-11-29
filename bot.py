@@ -1,10 +1,22 @@
 import os
+import re
 import json
 import random
 import asyncio
+import httpx
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
+
+try:
+    import edge_tts
+except ImportError:
+    edge_tts = None
+
+try:
+    from duckduckgo_search import DDGS
+except ImportError:
+    DDGS = None
 
 IST_TZ = ZoneInfo("Asia/Kolkata")
 
@@ -227,6 +239,66 @@ DYNAMIC_REAL_LIFE_SCENARIOS = {
 }
 
 
+def clean_text_for_tts(text: str) -> str:
+    text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'[\U00010000-\U0010ffff\u2600-\u27ff\u2300-\u27bf]', '', text)
+    text = text.replace("|||", ". ").replace(" | ", ". ").strip()
+    return text
+
+
+async def generate_voice_note(text: str) -> str:
+    if not edge_tts:
+        return None
+    cleaned = clean_text_for_tts(text)
+    if not cleaned or len(cleaned) < 2:
+        cleaned = "Hey Vivek, I love you ra bujji."
+
+    cleaned = cleaned[:120].strip()
+    out_file = f"voice_{random.randint(1000, 9999)}.ogg"
+    voice = "en-IN-NeerjaNeural"
+
+    try:
+        communicate = edge_tts.Communicate(cleaned, voice=voice, rate="+10%", pitch="+5Hz")
+        await communicate.save(out_file)
+        return out_file
+    except Exception as e:
+        print(f"[Voice Note Error]: {e}", flush=True)
+        if os.path.exists(out_file):
+            try:
+                os.remove(out_file)
+            except Exception:
+                pass
+        return None
+
+
+async def fetch_image_bytes_from_ddg(query: str):
+    if not DDGS or not query:
+        return None
+    try:
+        def _search():
+            with DDGS() as ddgs:
+                return list(ddgs.images(query, max_results=5))
+
+        results = await asyncio.to_thread(_search)
+        if not results:
+            return None
+
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+            for item in results:
+                image_url = item.get("image")
+                if not image_url:
+                    continue
+                try:
+                    resp = await client.get(image_url)
+                    if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/"):
+                        return resp.content
+                except Exception:
+                    continue
+    except Exception as e:
+        print(f"[Image Search Error ({query})]: {e}", flush=True)
+    return None
+
+
 def build_system_prompt(mem, is_proactive=False):
     now_ist = datetime.now(IST_TZ)
     now_str = now_ist.strftime("%A, %I:%M %p (IST)")
@@ -267,9 +339,10 @@ STRICT DYNAMIC REAL-LIFE CHAT RULES:
 3. DO NOT TALK ABOUT BORING COLLEGE LECTURES OR EXAMS UNLESS HE BRINGS IT UP!
 4. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total length MUST be 1-2 short sentences (under 120-150 characters max).
 5. REALISTIC HUMAN FLOW: Speak naturally like a cute girlfriend texting her guy on WhatsApp/Telegram.
-6. {style_hint}
-7. {avoid_repetition_hint}
-8. Keep it 100% human, cute, dramatic, dynamic, and deeply romantic.
+6. PHOTO REQUESTS: If Vivek asks for a photo/pic (e.g. coffee pic, outfit pic, dress photo, food photo), append a short English search tag at the end of your message in square brackets like `[SEARCH_IMG: aesthetic coffee mug rainy evening]` or `[SEARCH_IMG: cute indian girl mirror selfie outfit]`.
+7. {style_hint}
+8. {avoid_repetition_hint}
+9. Keep it 100% human, cute, dramatic, dynamic, and deeply romantic.
 """
 
 
@@ -456,12 +529,43 @@ async def send_human_reply(
     raw_text: str,
     mood: str,
     is_cold: bool = False,
-    reply_to_message_id: int = None
+    reply_to_message_id: int = None,
+    should_send_voice: bool = False,
+    image_bytes: bytes = None
 ):
-    parts = [p.strip() for p in raw_text.split("|||") if p.strip()]
+    clean_text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', raw_text, flags=re.IGNORECASE).strip()
+
+    # If photo available, send photo with caption!
+    if image_bytes:
+        try:
+            await bot.send_chat_action(chat_id=chat_id, action="upload_photo")
+            await asyncio.sleep(2.0)
+            await bot.send_photo(
+                chat_id=chat_id,
+                photo=image_bytes,
+                caption=clean_text.replace("|||", " ")[:200],
+                reply_to_message_id=reply_to_message_id if random.random() < 0.35 else None
+            )
+            if should_send_voice:
+                v_file = await generate_voice_note(clean_text)
+                if v_file and os.path.exists(v_file):
+                    try:
+                        await bot.send_chat_action(chat_id=chat_id, action="record_voice")
+                        await asyncio.sleep(2.0)
+                        await bot.send_voice(chat_id=chat_id, voice=open(v_file, "rb"))
+                    finally:
+                        try:
+                            os.remove(v_file)
+                        except Exception:
+                            pass
+            return
+        except Exception as e:
+            print(f"[Send Photo Warning]: {e}", flush=True)
+
+    parts = [p.strip() for p in clean_text.split("|||") if p.strip()]
     parts = parts[:2]  # Max 2 bubbles strictly
     if not parts:
-        parts = [raw_text.strip()[:160]]
+        parts = [clean_text[:160]]
 
     # Crisp, realistic human reading + typing delay (5s to 25s max)
     if is_cold or mood in ("annoyed", "sulking"):
@@ -475,7 +579,6 @@ async def send_human_reply(
     silent_pause = max(0.0, delay - typing_lead)
     await asyncio.sleep(silent_pause)
 
-    # Allow Nidhi to occasionally reply/quote user's message (~35% chance or when replying to quoted text)
     should_reply_quote = (reply_to_message_id is not None) and (random.random() < 0.35)
 
     for idx, part in enumerate(parts):
@@ -489,6 +592,21 @@ async def send_human_reply(
         await bot.send_message(**msg_kwargs)
         if idx < len(parts) - 1:
             await asyncio.sleep(random.uniform(1.0, 2.0))
+
+    if should_send_voice:
+        v_file = await generate_voice_note(parts[0])
+        if v_file and os.path.exists(v_file):
+            try:
+                await bot.send_chat_action(chat_id=chat_id, action="record_voice")
+                await asyncio.sleep(2.0)
+                await bot.send_voice(chat_id=chat_id, voice=open(v_file, "rb"))
+            except Exception as e:
+                print(f"[Send Voice Warning]: {e}", flush=True)
+            finally:
+                try:
+                    os.remove(v_file)
+                except Exception:
+                    pass
 
 
 async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_TYPE):
@@ -613,6 +731,33 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
         mem["history"] = mem["history"][-24:]
         await save_memory(mem)
 
+        # Check if voice requested or ~15% random chance
+        combined_lower = combined_raw_text.lower()
+        voice_keywords = ["voice", "voice pampu", "voice msg", "voice note", "voice message", "nee voice vinalani undi", "matladu", "speak"]
+        user_asked_voice = any(kw in combined_lower for kw in voice_keywords)
+        should_send_voice = user_asked_voice or (random.random() < 0.15)
+
+        # Check if photo/pic requested or SEARCH_IMG tag returned by LLM
+        img_keywords = ["pic", "photo", "chupinchu", "pampu pic", "outfit pic", "coffee pic", "dress photo", "image", "picture"]
+        user_asked_pic = any(kw in combined_lower for kw in img_keywords)
+
+        search_query = None
+        img_match = re.search(r'\[SEARCH_IMG:\s*([^\]]+)\]', reply_text, re.IGNORECASE)
+        if img_match:
+            search_query = img_match.group(1).strip()
+            reply_text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', reply_text, flags=re.IGNORECASE).strip()
+        elif user_asked_pic:
+            if "coffee" in combined_lower or "tea" in combined_lower:
+                search_query = "hot masala chai coffee cup aesthetic"
+            elif "dress" in combined_lower or "outfit" in combined_lower:
+                search_query = "cute indian girl mirror selfie outfit aesthetic"
+            else:
+                search_query = "cute indian girl selfie aesthetic"
+
+        image_bytes = None
+        if search_query:
+            image_bytes = await fetch_image_bytes_from_ddg(search_query)
+
         user_last_reply_time[chat_id] = datetime.now().timestamp()
         await send_human_reply(
             context.bot,
@@ -620,7 +765,9 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
             reply_text,
             mem["mood"],
             is_cold=is_cold_user_text,
-            reply_to_message_id=latest_msg_id
+            reply_to_message_id=latest_msg_id,
+            should_send_voice=should_send_voice,
+            image_bytes=image_bytes
         )
         asyncio.create_task(extract_facts_background(mem))
 
