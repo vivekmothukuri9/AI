@@ -598,6 +598,7 @@ async def daily_scenario_and_proactive_job(app):
     hour = now.hour
     minute = now.minute
 
+    # Update active scenario for current time slot
     if 6 <= hour < 12:
         mem["today_scenario"] = random.choice(DYNAMIC_REAL_LIFE_SCENARIOS["morning"])
     elif 12 <= hour < 17:
@@ -612,52 +613,70 @@ async def daily_scenario_and_proactive_job(app):
         chat_id_str = "8999981074"
         mem["user_chat_id"] = chat_id_str
 
-    if chat_id_str:
-        is_quiet_hours = (hour == 23 and minute >= 30) or (0 <= hour < 6) or (hour == 6 and minute < 30)
-        if not is_quiet_hours:
-            last_user_dt = parse_iso_datetime(mem.get("last_user_msg_time"))
-            time_diff_sec = (now - last_user_dt).total_seconds()
-            if time_diff_sec < 0:
-                last_user_dt = now
-                mem["last_user_msg_time"] = now.isoformat()
-                time_diff_sec = 0.0
+    is_quiet_hours = (hour == 23 and minute >= 30) or (0 <= hour < 6) or (hour == 6 and minute < 30)
 
-            idle_hours = max(0.0, time_diff_sec / 3600.0)
+    last_user_dt = parse_iso_datetime(mem.get("last_user_msg_time"))
+    time_diff_sec = (now - last_user_dt).total_seconds()
+    if time_diff_sec < 0:
+        last_user_dt = now
+        mem["last_user_msg_time"] = now.isoformat()
+        time_diff_sec = 0.0
+    idle_hours = max(0.0, time_diff_sec / 3600.0)
 
-            last_pro_str = mem.get("last_bot_proactive_time")
-            if last_pro_str:
-                last_pro_dt = parse_iso_datetime(last_pro_str)
-                pro_diff_sec = (now - last_pro_dt).total_seconds()
-                pro_hours = max(0.0, pro_diff_sec / 3600.0)
-            else:
-                pro_hours = 999.0
+    last_pro_str = mem.get("last_bot_proactive_time")
+    if last_pro_str:
+        last_pro_dt = parse_iso_datetime(last_pro_str)
+        pro_diff_sec = (now - last_pro_dt).total_seconds()
+        if pro_diff_sec < 0:
+            pro_diff_sec = 0.0
+        pro_hours = max(0.0, pro_diff_sec / 3600.0)
+    else:
+        pro_hours = 999.0
 
-            print(f"[Proactive Job Check]: Chat ID: {chat_id_str} | Idle: {idle_hours:.2f} hrs | Proactive Gap: {pro_hours:.2f} hrs | Time: {hour:02d}:{minute:02d}", flush=True)
+    threshold_met = (idle_hours >= 0.5 and pro_hours >= 0.75) or pro_hours >= 6.0
 
-            # Trigger proactive opener when user is idle for >= 0.5 hrs (30 mins) and proactive gap >= 0.75 hrs (45 mins)
-            if (idle_hours >= 0.5 and pro_hours >= 0.75) or pro_hours >= 6.0:
-                prompt_msgs = [
-                    {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
-                    {"role": "user", "content": "You haven't talked in a while. Send a short, cute, flirty Tenglish opener line as his girlfriend."},
-                ]
-                try:
-                    pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
-                    pro_text = pro_text.split("|||")[0].strip()[:140]
+    print(
+        f"[Proactive Job Check]: Chat ID: {chat_id_str} | Idle: {idle_hours:.2f} hrs | "
+        f"Proactive Gap: {pro_hours:.2f} hrs | Time: {hour:02d}:{minute:02d} | "
+        f"Quiet Hours: {is_quiet_hours} | Threshold Met: {threshold_met}",
+        flush=True,
+    )
 
-                    # Send typing indicator and message directly to Telegram
-                    await app.bot.send_chat_action(chat_id=int(chat_id_str), action="typing")
-                    await asyncio.sleep(1.5)
-                    await app.bot.send_message(chat_id=int(chat_id_str), text=pro_text)
+    if not is_quiet_hours and threshold_met:
+        prompt_msgs = [
+            {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
+            {
+                "role": "user",
+                "content": "You haven't talked in a while. Send a short, cute, flirty Tenglish opener line as his girlfriend.",
+            },
+        ]
+        try:
+            pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
+            pro_text = pro_text.split("|||")[0].strip()[:140]
 
-                    # Save timestamp ONLY after successful Telegram delivery!
-                    mem["last_bot_proactive_time"] = now.isoformat()
-                    mem["history"].append({"role": "bot", "text": pro_text})
-                    mem["history"] = mem["history"][-24:]
-                    await save_memory(mem)
-                    print(f"[Proactive Opener Sent Successfully to {chat_id_str}]: {pro_text}", flush=True)
-                    return
-                except Exception as e:
-                    print(f"[Proactive Job Error]: {e}", flush=True)
+            # 1. Dispatch Telegram message first
+            await app.bot.send_chat_action(chat_id=int(chat_id_str), action="typing")
+            await asyncio.sleep(1.5)
+            await app.bot.send_message(chat_id=int(chat_id_str), text=pro_text)
+
+            # 2. Persist state once after successful delivery
+            mem["last_bot_proactive_time"] = now.isoformat()
+            mem["history"].append({"role": "bot", "text": pro_text})
+            mem["history"] = mem["history"][-24:]
+            await save_memory(mem)
+
+            print(f"[Proactive Opener Sent to {chat_id_str}]: {pro_text}", flush=True)
+            return
+        except Exception as e:
+            print(f"[Proactive Job Error]: {e}", flush=True)
+    else:
+        print(
+            f"[Proactive Job Skipped]: Quiet Hours={is_quiet_hours}, Threshold Met={threshold_met}",
+            flush=True,
+        )
+
+    # Persist active scenario when proactive opener is skipped
+    await save_memory(mem)
 
     await save_memory(mem)
 
