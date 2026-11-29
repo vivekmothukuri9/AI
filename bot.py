@@ -629,8 +629,8 @@ async def daily_scenario_and_proactive_job(app):
 
             print(f"[Proactive Job Check]: Chat ID: {chat_id_str} | Idle: {idle_hours:.2f} hrs | Proactive Gap: {pro_hours:.2f} hrs | Time: {hour:02d}:{minute:02d}", flush=True)
 
-            # Trigger proactive opener when user is idle for >= 0.25 hrs (15 mins) or proactive gap >= 1.5 hrs
-            if (idle_hours >= 0.25 and pro_hours >= 1.5) or pro_hours >= 12.0:
+            # Trigger proactive opener when user is idle for >= 0.5 hrs (30 mins) and proactive gap >= 0.75 hrs (45 mins)
+            if (idle_hours >= 0.5 and pro_hours >= 0.75) or pro_hours >= 6.0:
                 prompt_msgs = [
                     {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
                     {"role": "user", "content": "You haven't talked in a while. Send a short, cute, flirty Tenglish opener line as his girlfriend."},
