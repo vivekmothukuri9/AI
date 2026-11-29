@@ -246,7 +246,7 @@ def clean_text_for_tts(text: str) -> str:
     return text
 
 
-async def generate_voice_note(text: str) -> str:
+async def generate_voice_note(text: str, chat_id: int = 0) -> str:
     if not edge_tts:
         return None
     cleaned = clean_text_for_tts(text)
@@ -254,7 +254,7 @@ async def generate_voice_note(text: str) -> str:
         cleaned = "Hey Vivek, I love you ra bujji."
 
     cleaned = cleaned[:120].strip()
-    out_file = f"voice_{random.randint(1000, 9999)}.ogg"
+    out_file = f"voice_{chat_id}_{random.randint(10000, 99999)}.ogg"
     voice = "en-IN-NeerjaNeural"
 
     try:
@@ -286,13 +286,13 @@ async def fetch_image_bytes_from_ddg(query: str):
         try:
             def _search(term):
                 with DDGS() as ddgs:
-                    return list(ddgs.images(term, max_results=8))
+                    return list(ddgs.images(term, max_results=5))
 
             results = await asyncio.to_thread(_search, q)
             if not results:
                 continue
 
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client:
                 for item in results:
                     image_url = item.get("image") or item.get("thumbnail")
                     if not image_url:
@@ -558,12 +558,13 @@ async def send_human_reply(
                 reply_to_message_id=reply_to_message_id if random.random() < 0.35 else None
             )
             if should_send_voice:
-                v_file = await generate_voice_note(clean_text)
+                v_file = await generate_voice_note(clean_text, chat_id=chat_id)
                 if v_file and os.path.exists(v_file):
                     try:
                         await bot.send_chat_action(chat_id=chat_id, action="record_voice")
                         await asyncio.sleep(2.0)
-                        await bot.send_voice(chat_id=chat_id, voice=open(v_file, "rb"))
+                        with open(v_file, "rb") as vf:
+                            await bot.send_voice(chat_id=chat_id, voice=vf)
                     finally:
                         try:
                             os.remove(v_file)
@@ -605,12 +606,13 @@ async def send_human_reply(
             await asyncio.sleep(random.uniform(1.0, 2.0))
 
     if should_send_voice:
-        v_file = await generate_voice_note(parts[0])
+        v_file = await generate_voice_note(parts[0], chat_id=chat_id)
         if v_file and os.path.exists(v_file):
             try:
                 await bot.send_chat_action(chat_id=chat_id, action="record_voice")
                 await asyncio.sleep(2.0)
-                await bot.send_voice(chat_id=chat_id, voice=open(v_file, "rb"))
+                with open(v_file, "rb") as vf:
+                    await bot.send_voice(chat_id=chat_id, voice=vf)
             except Exception as e:
                 print(f"[Send Voice Warning]: {e}", flush=True)
             finally:
@@ -895,6 +897,7 @@ async def daily_scenario_and_proactive_job(app):
         ]
         try:
             pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
+            pro_text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', pro_text, flags=re.IGNORECASE)
             pro_text = pro_text.split("|||")[0].strip()[:140]
 
             # 1. Dispatch Telegram message first
@@ -919,8 +922,6 @@ async def daily_scenario_and_proactive_job(app):
         )
 
     # Persist active scenario when proactive opener is skipped
-    await save_memory(mem)
-
     await save_memory(mem)
 
 
