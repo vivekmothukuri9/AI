@@ -611,19 +611,26 @@ async def daily_scenario_and_proactive_job(app):
         is_quiet_hours = (hour == 23 and minute >= 30) or (0 <= hour < 6) or (hour == 6 and minute < 30)
         if not is_quiet_hours:
             last_user_dt = parse_iso_datetime(mem.get("last_user_msg_time"))
-            idle_hours = (now - last_user_dt).total_seconds() / 3600.0
+            time_diff_sec = (now - last_user_dt).total_seconds()
+            if time_diff_sec < 0:
+                last_user_dt = now
+                mem["last_user_msg_time"] = now.isoformat()
+                time_diff_sec = 0.0
+
+            idle_hours = max(0.0, time_diff_sec / 3600.0)
 
             last_pro_str = mem.get("last_bot_proactive_time")
             if last_pro_str:
                 last_pro_dt = parse_iso_datetime(last_pro_str)
-                pro_hours = (now - last_pro_dt).total_seconds() / 3600.0
+                pro_diff_sec = (now - last_pro_dt).total_seconds()
+                pro_hours = max(0.0, pro_diff_sec / 3600.0)
             else:
                 pro_hours = 999.0
 
-            print(f"[Proactive Job Check]: Chat ID: {chat_id_str} | Idle: {idle_hours:.2f} hrs | Proactive Gap: {pro_hours:.2f} hrs | Time: {hour}:{minute}", flush=True)
+            print(f"[Proactive Job Check]: Chat ID: {chat_id_str} | Idle: {idle_hours:.2f} hrs | Proactive Gap: {pro_hours:.2f} hrs | Time: {hour:02d}:{minute:02d}", flush=True)
 
-            # Trigger proactive message reliably when user is idle for >= 1.0 hour and last proactive was >= 2.0 hours ago
-            if idle_hours >= 1.0 and pro_hours >= 2.0:
+            # Trigger proactive opener when user is idle for >= 0.25 hrs (15 mins) or proactive gap >= 1.5 hrs
+            if (idle_hours >= 0.25 and pro_hours >= 1.5) or pro_hours >= 12.0:
                 prompt_msgs = [
                     {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
                     {"role": "user", "content": "You haven't talked in a while. Send a short, cute, flirty Tenglish opener line as his girlfriend."},
