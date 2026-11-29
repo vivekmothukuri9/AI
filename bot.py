@@ -406,10 +406,11 @@ def generate_with_fallback(messages, temperature=0.85, max_tokens=200):
     return random.choice(smart_fallbacks)
 
 
-async def extract_facts_background(mem):
-    if len(mem["history"]) < 4:
+async def extract_facts_background(mem_snapshot):
+    history = mem_snapshot.get("history", [])
+    if len(history) < 4:
         return
-    recent = mem["history"][-8:]
+    recent = history[-8:]
     convo = "\n".join([f"{m['role']}: {m['text']}" for m in recent])
     prompt_msgs = [
         {
@@ -425,10 +426,13 @@ async def extract_facts_background(mem):
             raw = raw.strip("`").replace("json", "", 1).strip()
         new_facts = json.loads(raw)
         if isinstance(new_facts, list):
+            fresh_mem = await load_memory()
+            updated = False
             for item in new_facts:
                 clean_item = item.strip() if isinstance(item, str) else ""
-                if clean_item and clean_item not in mem["facts"]:
-                    mem["facts"].append(clean_item)
+                if clean_item and clean_item not in fresh_mem["facts"]:
+                    fresh_mem["facts"].append(clean_item)
+                    updated = True
                     if supabase_client:
                         try:
                             supabase_client.table("memories").insert({
@@ -437,8 +441,9 @@ async def extract_facts_background(mem):
                             }).execute()
                         except Exception as e:
                             print(f"[Fact Extraction Supabase Warning]: {e}", flush=True)
-            mem["facts"] = mem["facts"][-30:]
-            await save_memory(mem)
+            if updated:
+                fresh_mem["facts"] = fresh_mem["facts"][-30:]
+                await save_memory(fresh_mem)
     except Exception as e:
         print(f"[Fact Extraction Error]: {e}", flush=True)
 
@@ -638,12 +643,18 @@ async def daily_scenario_and_proactive_job(app):
                 try:
                     pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
                     pro_text = pro_text.split("|||")[0].strip()[:140]
+
+                    # Send typing indicator and message directly to Telegram
+                    await app.bot.send_chat_action(chat_id=int(chat_id_str), action="typing")
+                    await asyncio.sleep(1.5)
+                    await app.bot.send_message(chat_id=int(chat_id_str), text=pro_text)
+
+                    # Save timestamp ONLY after successful Telegram delivery!
                     mem["last_bot_proactive_time"] = now.isoformat()
                     mem["history"].append({"role": "bot", "text": pro_text})
                     mem["history"] = mem["history"][-24:]
                     await save_memory(mem)
-                    print(f"[Proactive Opener Sent to {chat_id_str}]: {pro_text}", flush=True)
-                    await send_human_reply(app.bot, int(chat_id_str), pro_text, mem["mood"])
+                    print(f"[Proactive Opener Sent Successfully to {chat_id_str}]: {pro_text}", flush=True)
                     return
                 except Exception as e:
                     print(f"[Proactive Job Error]: {e}", flush=True)
