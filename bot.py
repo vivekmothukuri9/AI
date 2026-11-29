@@ -274,28 +274,39 @@ async def generate_voice_note(text: str) -> str:
 async def fetch_image_bytes_from_ddg(query: str):
     if not DDGS or not query:
         return None
-    try:
-        def _search():
-            with DDGS() as ddgs:
-                return list(ddgs.images(query, max_results=5))
 
-        results = await asyncio.to_thread(_search)
-        if not results:
-            return None
+    # Tries the requested query first, then simple fallback queries
+    queries_to_try = [
+        query,
+        "cute indian girl aesthetic selfie" if ("girl" in query or "outfit" in query or "selfie" in query or "pic" in query) else "hot masala chai coffee cup aesthetic",
+        "indian girl outfit" if ("girl" in query or "outfit" in query) else "aesthetic coffee cup"
+    ]
 
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
-            for item in results:
-                image_url = item.get("image")
-                if not image_url:
-                    continue
-                try:
-                    resp = await client.get(image_url)
-                    if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/"):
-                        return resp.content
-                except Exception:
-                    continue
-    except Exception as e:
-        print(f"[Image Search Error ({query})]: {e}", flush=True)
+    for q in queries_to_try:
+        try:
+            def _search(term):
+                with DDGS() as ddgs:
+                    return list(ddgs.images(term, max_results=8))
+
+            results = await asyncio.to_thread(_search, q)
+            if not results:
+                continue
+
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+                for item in results:
+                    image_url = item.get("image") or item.get("thumbnail")
+                    if not image_url:
+                        continue
+                    try:
+                        resp = await client.get(image_url)
+                        if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/"):
+                            print(f"[Image Search Success ({q})]: Downloaded {len(resp.content)} bytes from {image_url}", flush=True)
+                            return resp.content
+                    except Exception:
+                        continue
+        except Exception as e:
+            print(f"[Image Search Attempt Error ({q})]: {e}", flush=True)
+
     return None
 
 
@@ -339,7 +350,7 @@ STRICT DYNAMIC REAL-LIFE CHAT RULES:
 3. DO NOT TALK ABOUT BORING COLLEGE LECTURES OR EXAMS UNLESS HE BRINGS IT UP!
 4. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total length MUST be 1-2 short sentences (under 120-150 characters max).
 5. REALISTIC HUMAN FLOW: Speak naturally like a cute girlfriend texting her guy on WhatsApp/Telegram.
-6. PHOTO REQUESTS: If Vivek asks for a photo/pic (e.g. coffee pic, outfit pic, dress photo, food photo), append a short English search tag at the end of your message in square brackets like `[SEARCH_IMG: aesthetic coffee mug rainy evening]` or `[SEARCH_IMG: cute indian girl mirror selfie outfit]`.
+6. PHOTO REQUESTS & OFFERS: Whenever you offer to send a photo OR whenever Vivek asks for a photo/pic, you MUST append a search tag at the end in square brackets like `[SEARCH_IMG: cute indian girl mirror selfie outfit]` or `[SEARCH_IMG: hot masala chai coffee cup aesthetic]`. Do NOT refuse or tease without including the `[SEARCH_IMG: ...]` tag!
 7. {style_hint}
 8. {avoid_repetition_hint}
 9. Keep it 100% human, cute, dramatic, dynamic, and deeply romantic.
@@ -737,9 +748,15 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
         user_asked_voice = any(kw in combined_lower for kw in voice_keywords)
         should_send_voice = user_asked_voice or (random.random() < 0.15)
 
-        # Check if photo/pic requested or SEARCH_IMG tag returned by LLM
-        img_keywords = ["pic", "photo", "chupinchu", "pampu pic", "outfit pic", "coffee pic", "dress photo", "image", "picture"]
-        user_asked_pic = any(kw in combined_lower for kw in img_keywords)
+        # Check if photo/pic requested, accepted, or returned via [SEARCH_IMG]
+        bot_offered_pic = ("pic" in last_bot_msg or "photo" in last_bot_msg) and ("pampala" in last_bot_msg or "send" in last_bot_msg or "chupinchala" in last_bot_msg or "outfit" in last_bot_msg)
+        user_accepted_pic = bot_offered_pic and any(kw in combined_lower for kw in ["haa", "ha", "ok", "send", "pampu", "chuddam", "sare", "pic", "photo", "nee ishtam"])
+
+        img_keywords = [
+            "pic", "photo", "chupinchu", "pampu", "send", "outfit", "dress",
+            "coffee", "image", "picture", "haa pampu", "pampanchu", "chuddam", "pampida", "pic haa"
+        ]
+        user_asked_pic = user_accepted_pic or any(kw in combined_lower for kw in img_keywords)
 
         search_query = None
         img_match = re.search(r'\[SEARCH_IMG:\s*([^\]]+)\]', reply_text, re.IGNORECASE)
@@ -747,12 +764,21 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
             search_query = img_match.group(1).strip()
             reply_text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', reply_text, flags=re.IGNORECASE).strip()
         elif user_asked_pic:
-            if "coffee" in combined_lower or "tea" in combined_lower:
+            if "coffee" in combined_lower or "tea" in combined_lower or "coffee" in last_bot_msg:
                 search_query = "hot masala chai coffee cup aesthetic"
-            elif "dress" in combined_lower or "outfit" in combined_lower:
+            elif "dress" in combined_lower or "outfit" in combined_lower or "outfit" in last_bot_msg or "dress" in last_bot_msg:
                 search_query = "cute indian girl mirror selfie outfit aesthetic"
+            elif "samosa" in combined_lower or "maggi" in combined_lower or "food" in combined_lower:
+                search_query = "tasty samosa chai rainy evening"
             else:
                 search_query = "cute indian girl selfie aesthetic"
+
+        # Spontaneous photo sending (~20% chance during active chat if scenario is outfit/coffee/food)
+        if not search_query and random.random() < 0.20:
+            if "coffee" in mem.get("today_scenario", "").lower():
+                search_query = "hot masala chai coffee cup aesthetic"
+            elif "outfit" in mem.get("today_scenario", "").lower() or "dresses" in mem.get("today_scenario", "").lower():
+                search_query = "cute indian girl mirror selfie outfit aesthetic"
 
         image_bytes = None
         if search_query:
