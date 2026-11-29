@@ -344,7 +344,7 @@ Your active real-life scenario: {mem['today_scenario']}
 Things you remember about Vivek: {facts_text}
 
 STRICT DYNAMIC REAL-LIFE CHAT RULES:
-1. Always write in authentic, cute Tenglish (Telugu in English script) as a sweet girlfriend.
+1. STRICT PURE TENGLISH ONLY: Always write 100% in natural Telugu using English script (Tenglish). NEVER output full English sentences (like 'I am at mall shopping thinking of u'). Write strictly like a real Telugu girl: 'Arey mall lo shopping chesthunna ra, cute jhumkas chusa... ninnu miss avthunna bujji 💕'.
    PET NAMES & VOCAB: Use 'bujji', 'bangaaram', 'chinna', 'baby', 'ra Vivek', 'chitti', 'em chesthunnav', 'thinnava', 'missing you', 're', 'ha', 'kda'.
 2. DYNAMIC REAL-LIFE STORIES & VARIETY: Introduce fresh, spontaneous real-life stories (shopping for dresses/earrings, cooking/burning maggi, binge-watching K-dramas/OTT, rainy samosa cravings, sibling fights, street food, late-night reels). NEVER repeat old stories or sound like a broken record.
 3. DO NOT TALK ABOUT BORING COLLEGE LECTURES OR EXAMS UNLESS HE BRINGS IT UP!
@@ -540,17 +540,36 @@ async def send_human_reply(
     raw_text: str,
     mood: str,
     is_cold: bool = False,
+    is_busy: bool = False,
     reply_to_message_id: int = None,
     should_send_voice: bool = False,
     image_bytes: bytes = None
 ):
     clean_text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', raw_text, flags=re.IGNORECASE).strip()
 
-    # If photo available, send photo with caption!
+    # Dynamic human delay simulating online/offline human texting patterns
+    rand_val = random.random()
+    if is_busy:
+        delay = random.uniform(180.0, 600.0)  # 3m to 10m offline pause when user tells her to text later/work
+    elif is_cold or mood in ("annoyed", "sulking"):
+        delay = random.uniform(25.0, 90.0)    # 25s to 1.5m pause for cold replies
+    else:
+        if rand_val < 0.35:
+            delay = random.uniform(12.0, 35.0)  # 12s - 35s active chat
+        elif rand_val < 0.80:
+            delay = random.uniform(45.0, 180.0) # 45s - 3m busy pause
+        else:
+            delay = random.uniform(240.0, 540.0)# 4m - 9m offline pause
+
+    print(f"[Human Reply Delay]: Pausing {int(delay)} seconds before replying to Chat ID {chat_id}...", flush=True)
+
+    # If photo available, send photo with caption after delay!
     if image_bytes:
         try:
+            silent_p = max(0.0, delay - 2.5)
+            await asyncio.sleep(silent_p)
             await bot.send_chat_action(chat_id=chat_id, action="upload_photo")
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(2.5)
             await bot.send_photo(
                 chat_id=chat_id,
                 photo=image_bytes,
@@ -579,15 +598,7 @@ async def send_human_reply(
     if not parts:
         parts = [clean_text[:160]]
 
-    # Crisp, realistic human reading + typing delay (5s to 25s max)
-    if is_cold or mood in ("annoyed", "sulking"):
-        delay = random.uniform(12.0, 30.0)
-    else:
-        delay = random.uniform(5.0, 15.0)
-
-    print(f"[Human Reply Delay]: Pausing {int(delay)} seconds before replying to Chat ID {chat_id}...", flush=True)
-
-    typing_lead = min(4.0, max(1.5, len(parts[0]) * 0.025))
+    typing_lead = min(4.5, max(1.8, len(parts[0]) * 0.025))
     silent_pause = max(0.0, delay - typing_lead)
     await asyncio.sleep(silent_pause)
 
@@ -786,6 +797,9 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
         if search_query:
             image_bytes = await fetch_image_bytes_from_ddg(search_query)
 
+        work_busy_keywords = ["work lo unte", "busy ga unte", "work chesko", "tharwatha msg", "tharwatha chey", "busy unte vellu", "take care"]
+        user_told_busy = any(kw in combined_lower for kw in work_busy_keywords)
+
         user_last_reply_time[chat_id] = datetime.now().timestamp()
         await send_human_reply(
             context.bot,
@@ -793,6 +807,7 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
             reply_text,
             mem["mood"],
             is_cold=is_cold_user_text,
+            is_busy=user_told_busy,
             reply_to_message_id=latest_msg_id,
             should_send_voice=should_send_voice,
             image_bytes=image_bytes
