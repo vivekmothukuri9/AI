@@ -449,33 +449,24 @@ async def send_human_reply(bot, chat_id: int, raw_text: str, mood: str, is_cold:
     if not parts:
         parts = [raw_text.strip()[:160]]
 
-    # Dynamic human delay simulating real online/offline human texting patterns
-    rand_val = random.random()
+    # Crisp, realistic human reading + typing delay (5s to 25s max)
     if is_cold or mood in ("annoyed", "sulking"):
-        if rand_val < 0.40:
-            delay = random.uniform(25.0, 75.0)  # 25s - 1.25m
-        else:
-            delay = random.uniform(120.0, 480.0)  # 2m - 8m
+        delay = random.uniform(12.0, 30.0)
     else:
-        if rand_val < 0.35:
-            delay = random.uniform(12.0, 35.0)  # 12s - 35s active chat
-        elif rand_val < 0.80:
-            delay = random.uniform(75.0, 240.0)  # 1.25m - 4m busy pause
-        else:
-            delay = random.uniform(300.0, 720.0)  # 5m - 12m offline pause
+        delay = random.uniform(5.0, 15.0)
 
-    print(f"[Human Offline/Online Delay]: Pausing {int(delay)} seconds before sending to Chat ID {chat_id}...", flush=True)
+    print(f"[Human Reply Delay]: Pausing {int(delay)} seconds before replying to Chat ID {chat_id}...", flush=True)
 
-    typing_lead = min(4.5, max(2.0, len(parts[0]) * 0.03))
+    typing_lead = min(4.0, max(1.5, len(parts[0]) * 0.025))
     silent_pause = max(0.0, delay - typing_lead)
     await asyncio.sleep(silent_pause)
 
     for idx, part in enumerate(parts):
         await bot.send_chat_action(chat_id=chat_id, action="typing")
-        await asyncio.sleep(typing_lead + min(3.0, max(1.0, len(part) * 0.025)))
+        await asyncio.sleep(typing_lead + min(2.5, max(0.8, len(part) * 0.02)))
         await bot.send_message(chat_id=chat_id, text=part[:160])
         if idx < len(parts) - 1:
-            await asyncio.sleep(random.uniform(1.2, 2.5))
+            await asyncio.sleep(random.uniform(1.0, 2.0))
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -556,7 +547,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         now = datetime.now(IST_TZ)
         try:
-            hours_gap = (now - datetime.fromisoformat(mem["last_user_msg_time"])).total_seconds() / 3600.0
+            last_dt = parse_iso_datetime(mem.get("last_user_msg_time"))
+            hours_gap = max(0.0, (now - last_dt).total_seconds() / 3600.0)
         except Exception:
             hours_gap = 0.0
 
