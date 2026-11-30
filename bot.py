@@ -360,13 +360,7 @@ STRICT DYNAMIC REAL-LIFE CHAT RULES:
 def _call_groq(messages, temperature, max_tokens):
     if not groq_client:
         return None, None
-    for model_name in (
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-        "llama-3.2-3b-preview",
-        "qwen-2.5-32b",
-        "deepseek-r1-distill-qwen-32b",
-    ):
+    for model_name in ("llama-3.3-70b-versatile",):
         try:
             res = groq_client.chat.completions.create(
                 model=model_name,
@@ -386,7 +380,7 @@ def _call_groq(messages, temperature, max_tokens):
 def _call_openai(messages, temperature, max_tokens):
     if not openai_client:
         return None, None
-    for model_name in ("gpt-4o-mini", "gpt-3.5-turbo"):
+    for model_name in ("gpt-4o-mini",):
         try:
             res = openai_client.chat.completions.create(
                 model=model_name,
@@ -432,12 +426,9 @@ def _call_openrouter(messages, temperature, max_tokens):
     if not openrouter_client:
         return None, None
     for model_name in (
-        "openrouter/auto",
-        "meta-llama/llama-3.3-70b-instruct",
         "google/gemini-2.5-flash",
-        "deepseek/deepseek-chat",
-        "qwen/qwen-2.5-72b-instruct",
-        "mistralai/mistral-small-24b-instruct-2501",
+        "meta-llama/llama-3.3-70b-instruct",
+        "openrouter/auto",
     ):
         try:
             res = openrouter_client.chat.completions.create(
@@ -455,14 +446,15 @@ def _call_openrouter(messages, temperature, max_tokens):
     return None, None
 
 
-def generate_with_fallback(messages, temperature=0.85, max_tokens=200):
+def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
     global provider_rotation_counter
     errors = []
 
+    # Prioritize Gemini first for superior Tenglish/Telugu, then Groq 70b, OpenAI, OpenRouter
     providers = [
+        ("Gemini", _call_gemini),
         ("Groq", _call_groq),
         ("OpenAI", _call_openai),
-        ("Gemini", _call_gemini),
         ("OpenRouter", _call_openrouter),
     ]
 
@@ -757,7 +749,11 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
 
         # Check if voice requested or ~15% random chance
         combined_lower = combined_raw_text.lower()
-        voice_keywords = ["voice", "voice pampu", "voice msg", "voice note", "voice message", "nee voice vinalani undi", "matladu", "speak"]
+        voice_keywords = [
+            "voice", "song", "padochu", "padu", "sing", "audio", "vinali",
+            "matladu", "speak", "voice msg", "voice note", "voice message",
+            "patu", "pata", "paadu", "paata", "padochu"
+        ]
         user_asked_voice = any(kw in combined_lower for kw in voice_keywords)
         should_send_voice = user_asked_voice or (random.random() < 0.15)
 
