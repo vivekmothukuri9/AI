@@ -3,6 +3,7 @@ import re
 import json
 import random
 import asyncio
+import uuid
 import httpx
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -269,7 +270,7 @@ async def generate_voice_note(text: str, chat_id: int = 0) -> str:
         cleaned = "Hey Vivek, I love you ra bujji."
 
     cleaned = cleaned[:120].strip()
-    out_file = f"voice_{chat_id}_{random.randint(10000, 99999)}.ogg"
+    out_file = f"voice_{chat_id}_{uuid.uuid4().hex[:8]}.ogg"
     voice = "en-IN-NeerjaNeural"
 
     try:
@@ -284,6 +285,23 @@ async def generate_voice_note(text: str, chat_id: int = 0) -> str:
             except Exception:
                 pass
         return None
+
+
+async def background_send_voice(bot, chat_id: int, text: str):
+    v_file = await generate_voice_note(text, chat_id=chat_id)
+    if v_file and os.path.exists(v_file):
+        try:
+            await bot.send_chat_action(chat_id=chat_id, action="record_voice")
+            await asyncio.sleep(1.5)
+            with open(v_file, "rb") as vf:
+                await bot.send_voice(chat_id=chat_id, voice=vf)
+        except Exception as e:
+            print(f"[Send Voice Warning]: {e}", flush=True)
+        finally:
+            try:
+                os.remove(v_file)
+            except Exception:
+                pass
 
 
 async def fetch_image_bytes_from_ddg(query: str):
@@ -627,18 +645,7 @@ async def send_human_reply(
                 reply_to_message_id=reply_to_message_id if random.random() < 0.35 else None
             )
             if should_send_voice:
-                v_file = await generate_voice_note(clean_text, chat_id=chat_id)
-                if v_file and os.path.exists(v_file):
-                    try:
-                        await bot.send_chat_action(chat_id=chat_id, action="record_voice")
-                        await asyncio.sleep(2.0)
-                        with open(v_file, "rb") as vf:
-                            await bot.send_voice(chat_id=chat_id, voice=vf)
-                    finally:
-                        try:
-                            os.remove(v_file)
-                        except Exception:
-                            pass
+                asyncio.create_task(background_send_voice(bot, chat_id, clean_text))
             return
         except Exception as e:
             print(f"[Send Photo Warning]: {e}", flush=True)
@@ -667,20 +674,7 @@ async def send_human_reply(
             await asyncio.sleep(random.uniform(1.0, 2.0))
 
     if should_send_voice:
-        v_file = await generate_voice_note(parts[0], chat_id=chat_id)
-        if v_file and os.path.exists(v_file):
-            try:
-                await bot.send_chat_action(chat_id=chat_id, action="record_voice")
-                await asyncio.sleep(2.0)
-                with open(v_file, "rb") as vf:
-                    await bot.send_voice(chat_id=chat_id, voice=vf)
-            except Exception as e:
-                print(f"[Send Voice Warning]: {e}", flush=True)
-            finally:
-                try:
-                    os.remove(v_file)
-                except Exception:
-                    pass
+        asyncio.create_task(background_send_voice(bot, chat_id, parts[0]))
 
 
 async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_TYPE):
