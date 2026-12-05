@@ -40,6 +40,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+FREELLMAPI_KEY = os.getenv("FREELLMAPI_KEY", "sk-MM_9deVswpPm7aYlfWcbzQ")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = (
@@ -56,6 +57,16 @@ user_debounce_locks = {}
 user_last_reply_time = {}
 user_msg_buffers = {}
 user_buffer_tasks = {}
+
+try:
+    freellmapi_client = (
+        OpenAI(base_url="https://freellmapi.com/v1", api_key=FREELLMAPI_KEY)
+        if FREELLMAPI_KEY
+        else None
+    )
+except Exception as e:
+    print(f"[FreeLLMAPI Client Warning]: {e}", flush=True)
+    freellmapi_client = None
 
 try:
     groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
@@ -104,6 +115,7 @@ def load_memory_from_disk():
             "user_chat_id": "",
             "last_user_msg_time": datetime.now(IST_TZ).isoformat(),
             "last_bot_proactive_time": None,
+            "unanswered_proactive_count": 0,
             "mood": "playful",
             "mood_score": 75,
             "today_scenario": "Evening time lo relax avthu random ga matladuthundi.",
@@ -113,7 +125,10 @@ def load_memory_from_disk():
         save_memory_to_disk(data)
         return data
     with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+        mem_data = json.load(f)
+        if "unanswered_proactive_count" not in mem_data:
+            mem_data["unanswered_proactive_count"] = 0
+        return mem_data
 
 
 def save_memory_to_disk(data):
@@ -357,6 +372,30 @@ STRICT DYNAMIC REAL-LIFE CHAT RULES:
 """
 
 
+def _call_freellmapi(messages, temperature, max_tokens):
+    if not freellmapi_client:
+        return None, None
+    for model_name in (
+        "google/gemini-3.6-flash",
+        "google/gemini-2.5-flash-lite",
+        "google/gemma-4-26b-a4b-it:free",
+    ):
+        try:
+            res = freellmapi_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            text = (res.choices[0].message.content or "").strip()
+            if text:
+                return text, model_name
+        except Exception as e:
+            print(f"[FreeLLMAPI Error ({model_name})]: {e}", flush=True)
+            continue
+    return None, None
+
+
 def _call_groq(messages, temperature, max_tokens):
     if not groq_client:
         return None, None
@@ -450,8 +489,8 @@ def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
     global provider_rotation_counter
     errors = []
 
-    # Prioritize Gemini first for superior Tenglish/Telugu, then Groq 70b, OpenAI, OpenRouter
     providers = [
+        ("FreeLLMAPI", _call_freellmapi),
         ("Gemini", _call_gemini),
         ("Groq", _call_groq),
         ("OpenAI", _call_openai),
@@ -480,8 +519,27 @@ def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
         "Heyy bangaaram... ||| Ninnu chudalani undi, eppudu kalusthunnav?",
         "Enti sangathi chitti? ||| Food thinnava ledha inka?",
         "Sarleni... natho date ki eppudu theskelthunnav ivala? 😉",
+        "Arey clg lo bore kodthundi re... ||| Nuvvokkadive gurthukosthunnav",
+        "Bujji... em chesthunnav? ||| Nannu marichipoyava అసలు 😒",
+        "Heyy chitti! ivala evening long drive veldhama? ||| Cheppu",
+        "Arey ra... naaku kotha dress vachindi, chusthaava? ||| Pic pampana?",
+        "Ninnu miss avthunna bangaram... ||| Em alochisthunnav mari?",
+        "Arey nenu online lo unna ga... ||| Nuvvemo inka reply ivvaledu 😤",
+        "Chinna... ivala dinner ki em tintunnav? ||| Natho cheppaledu nuvvu",
+        "Arey ra! Ee roju full boring ga undi ||| Ntho matladu konchem",
+        "Bangaaram... ivala college ki vellava ledha? ||| Nenu wait chesthunna",
+        "Arey bujji, oka cute reel chusa ninnu gurthu thechukuni ||| Send cheyala?",
+        "Heyy... sudden ga nannu gurthu chesukoledu kadha nuvvu? 😒",
+        "Arey ra! Coffee taagi ivala work start chesava? ||| Cheppu",
+        "Bujji... naaku oka hug kavali ippude 🥰 ||| Nuvvem chesthunnav",
+        "Arey chitti... ivala naatho phone lo matladuthava night? ||| Promise chey",
+        "Heyy bangaaram... nannu love chesthunnav ga nijanga? 💕",
     ]
-    return random.choice(smart_fallbacks)
+    recent_texts = {m.get("content", "").lower() for m in messages if m.get("role") == "assistant"}
+    filtered_fallbacks = [fb for fb in smart_fallbacks if fb.lower() not in recent_texts]
+    if not filtered_fallbacks:
+        filtered_fallbacks = smart_fallbacks
+    return random.choice(filtered_fallbacks)
 
 
 async def extract_facts_background(mem_snapshot):
@@ -647,6 +705,7 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
 
         mem = await load_memory()
         mem["user_chat_id"] = str(chat_id)
+        mem["unanswered_proactive_count"] = 0
 
         latest_item = buffer[-1]
         latest_msg_id = latest_item["msg_id"]
@@ -864,6 +923,12 @@ async def daily_scenario_and_proactive_job(app):
     else:
         mem["today_scenario"] = random.choice(DYNAMIC_REAL_LIFE_SCENARIOS["night"])
 
+    unanswered_count = mem.get("unanswered_proactive_count", 0)
+    if unanswered_count >= 2:
+        print(f"[Proactive Job Skipped]: unanswered_proactive_count >= 2 (waiting for user reply).", flush=True)
+        await save_memory(mem)
+        return
+
     chat_id_str = mem.get("user_chat_id")
     if not chat_id_str or chat_id_str == "":
         chat_id_str = "8999981074"
@@ -893,7 +958,7 @@ async def daily_scenario_and_proactive_job(app):
 
     print(
         f"[Proactive Job Check]: Chat ID: {chat_id_str} | Idle: {idle_hours:.2f} hrs | "
-        f"Proactive Gap: {pro_hours:.2f} hrs | Time: {hour:02d}:{minute:02d} | "
+        f"Proactive Gap: {pro_hours:.2f} hrs | Unanswered: {unanswered_count} | Time: {hour:02d}:{minute:02d} | "
         f"Quiet Hours: {is_quiet_hours} | Threshold Met: {threshold_met}",
         flush=True,
     )
@@ -918,6 +983,7 @@ async def daily_scenario_and_proactive_job(app):
 
             # 2. Persist state once after successful delivery
             mem["last_bot_proactive_time"] = now.isoformat()
+            mem["unanswered_proactive_count"] = mem.get("unanswered_proactive_count", 0) + 1
             mem["history"].append({"role": "bot", "text": pro_text})
             mem["history"] = mem["history"][-24:]
             await save_memory(mem)
