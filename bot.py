@@ -543,20 +543,19 @@ def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
         try:
             text, model_used = fn(messages, temperature, max_tokens)
             if text:
-                print(f"[LLM Provider Selected]: Answered by {name} (Model: {model_used})", flush=True)
+                print(f"[PROVIDER OK: {name}/{model_used}]", flush=True)
                 return text
         except Exception as e:
-            err_snip = str(e)[:120].replace('\n', ' ')
-            err_msg = f"{name} failed ({err_snip})"
-            print(f"[LLM Fallback Warning]: {err_msg}", flush=True)
-            errors.append(err_msg)
+            err_snip = str(e)[:100].replace('\n', ' ')
+            print(f"[PROVIDER FAIL: {name} -> {err_snip}]", flush=True)
+            errors.append(f"{name}: {err_snip}")
 
     print(f"[LLM Providers Notice]: All cloud API calls exhausted ({' | '.join(errors)}). Using smart local fallback.", flush=True)
     smart_fallbacks = [
         "Arey Vivek ikkade unna re... ||| Missing you, em chesthunnav?",
         "Areyyy bujji! Epudo adigithe ippuda reply ichedi? 😒 ||| Coffee ki veldhama?",
         "Heyy bangaaram... ||| Ninnu chudalani undi, eppudu kalusthunnav?",
-        "Enti sangathi chitti? ||| Food thinnava ledha inka?",
+        "Enti sangathi chitti? ||| Cheppu ra em chesthunnav",
         "Sarleni... natho date ki eppudu theskelthunnav ivala? 😉",
         "Arey clg lo bore kodthundi re... ||| Nuvvokkadive gurthukosthunnav",
         "Bujji... em chesthunnav? ||| Nannu marichipoyava అసలు 😒",
@@ -564,9 +563,9 @@ def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
         "Arey ra... naaku kotha dress vachindi, chusthaava? ||| Pic pampana?",
         "Ninnu miss avthunna bangaram... ||| Em alochisthunnav mari?",
         "Arey nenu online lo unna ga... ||| Nuvvemo inka reply ivvaledu 😤",
-        "Chinna... ivala dinner ki em tintunnav? ||| Natho cheppaledu nuvvu",
+        "Chinna... em chesthunnav ra ippudu? ||| Natho cheppaledu nuvvu",
         "Arey ra! Ee roju full boring ga undi ||| Ntho matladu konchem",
-        "Bangaaram... ivala college ki vellava ledha? ||| Nenu wait chesthunna",
+        "Bangaaram... wait chesthunna ra ||| Em chesthunnav",
         "Arey bujji, oka cute reel chusa ninnu gurthu thechukuni ||| Send cheyala?",
         "Heyy... sudden ga nannu gurthu chesukoledu kadha nuvvu? 😒",
         "Arey ra! Coffee taagi ivala work start chesava? ||| Cheppu",
