@@ -108,6 +108,7 @@ except Exception as e:
     supabase_client = None
 
 provider_rotation_counter = 0
+disabled_providers = set()
 
 
 def load_memory_from_disk():
@@ -411,13 +412,9 @@ STRICT DYNAMIC REAL-LIFE CHAT RULES:
 
 
 def _call_freellmapi(messages, temperature, max_tokens):
-    if not freellmapi_client:
+    if not freellmapi_client or "FreeLLMAPI" in disabled_providers:
         return None, None
-    for model_name in (
-        "google/gemini-3.6-flash",
-        "google/gemini-2.5-flash-lite",
-        "google/gemma-4-26b-a4b-it:free",
-    ):
+    for model_name in ("auto", "google/gemini-3.6-flash", "google/gemini-2.5-flash-lite"):
         try:
             res = freellmapi_client.chat.completions.create(
                 model=model_name,
@@ -429,15 +426,18 @@ def _call_freellmapi(messages, temperature, max_tokens):
             if text:
                 return text, model_name
         except Exception as e:
-            print(f"[FreeLLMAPI Error ({model_name})]: {e}", flush=True)
+            err_str = str(e)
+            if any(code in err_str for code in ("401", "402", "404", "405", "429")):
+                disabled_providers.add("FreeLLMAPI")
+            print(f"[FreeLLMAPI Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
     return None, None
 
 
 def _call_groq(messages, temperature, max_tokens):
-    if not groq_client:
+    if not groq_client or "Groq" in disabled_providers:
         return None, None
-    for model_name in ("llama-3.3-70b-versatile",):
+    for model_name in ("llama-3.1-8b-instant", "mixtral-8x7b-32768", "gemma2-9b-it"):
         try:
             res = groq_client.chat.completions.create(
                 model=model_name,
@@ -449,13 +449,16 @@ def _call_groq(messages, temperature, max_tokens):
             if text:
                 return text, model_name
         except Exception as e:
-            print(f"[Groq Error ({model_name})]: {e}", flush=True)
+            err_str = str(e)
+            if any(code in err_str for code in ("401", "402", "403", "429")):
+                disabled_providers.add("Groq")
+            print(f"[Groq Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
     return None, None
 
 
 def _call_openai(messages, temperature, max_tokens):
-    if not openai_client:
+    if not openai_client or "OpenAI" in disabled_providers:
         return None, None
     for model_name in ("gpt-4o-mini",):
         try:
@@ -469,13 +472,16 @@ def _call_openai(messages, temperature, max_tokens):
             if text:
                 return text, model_name
         except Exception as e:
-            print(f"[OpenAI Error ({model_name})]: {e}", flush=True)
+            err_str = str(e)
+            if any(code in err_str for code in ("401", "402", "429", "insufficient_quota", "credit_balance_exhausted")):
+                disabled_providers.add("OpenAI")
+            print(f"[OpenAI Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
     return None, None
 
 
 def _call_gemini(messages, temperature, max_tokens):
-    if not gemini_client:
+    if not gemini_client or "Gemini" in disabled_providers:
         return None, None
     sys_prompt = "\n".join([m["content"] for m in messages if m["role"] == "system"])
     convo_lines = [
@@ -484,7 +490,7 @@ def _call_gemini(messages, temperature, max_tokens):
         if m["role"] != "system"
     ]
     combined_prompt = f"{sys_prompt}\n\nConversation:\n" + "\n".join(convo_lines)
-    for model_name in ("gemini-2.5-flash", "gemini-1.5-flash"):
+    for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
         try:
             res = gemini_client.models.generate_content(
                 model=model_name,
@@ -494,19 +500,18 @@ def _call_gemini(messages, temperature, max_tokens):
             if text:
                 return text, model_name
         except Exception as e:
-            print(f"[Gemini Error ({model_name})]: {e}", flush=True)
+            err_str = str(e)
+            if any(code in err_str for code in ("401", "402", "403", "429")):
+                disabled_providers.add("Gemini")
+            print(f"[Gemini Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
     return None, None
 
 
 def _call_openrouter(messages, temperature, max_tokens):
-    if not openrouter_client:
+    if not openrouter_client or "OpenRouter" in disabled_providers:
         return None, None
-    for model_name in (
-        "google/gemini-2.5-flash",
-        "meta-llama/llama-3.3-70b-instruct",
-        "openrouter/auto",
-    ):
+    for model_name in ("openrouter/auto", "meta-llama/llama-3.3-70b-instruct"):
         try:
             res = openrouter_client.chat.completions.create(
                 model=model_name,
@@ -518,28 +523,28 @@ def _call_openrouter(messages, temperature, max_tokens):
             if text:
                 return text, model_name
         except Exception as e:
-            print(f"[OpenRouter Error ({model_name})]: {e}", flush=True)
+            err_str = str(e)
+            if any(code in err_str for code in ("401", "402", "429")):
+                disabled_providers.add("OpenRouter")
+            print(f"[OpenRouter Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
     return None, None
 
 
 def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
-    global provider_rotation_counter
     errors = []
 
     providers = [
-        ("FreeLLMAPI", _call_freellmapi),
         ("Gemini", _call_gemini),
         ("Groq", _call_groq),
+        ("FreeLLMAPI", _call_freellmapi),
         ("OpenAI", _call_openai),
         ("OpenRouter", _call_openrouter),
     ]
 
-    start_idx = provider_rotation_counter % len(providers)
-    provider_rotation_counter += 1
-    rotated_providers = providers[start_idx:] + providers[:start_idx]
-
-    for name, fn in rotated_providers:
+    for name, fn in providers:
+        if name in disabled_providers:
+            continue
         try:
             text, model_used = fn(messages, temperature, max_tokens)
             if text:
@@ -600,6 +605,8 @@ async def extract_facts_background(mem_snapshot):
         raw = raw.strip()
         if raw.startswith("```"):
             raw = raw.strip("`").replace("json", "", 1).strip()
+        if not (raw.startswith("[") or raw.startswith("{")):
+            return
         new_facts = json.loads(raw)
         if isinstance(new_facts, list):
             fresh_mem = await load_memory()
