@@ -41,7 +41,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-FREELLMAPI_KEY = os.getenv("FREELLMAPI_KEY", "sk-MM_9deVswpPm7aYlfWcbzQ")
+FREELLMAPI_KEY = os.getenv("FREELLMAPI_KEY", "")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = (
@@ -620,19 +620,13 @@ async def send_human_reply(
 ):
     clean_text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', raw_text, flags=re.IGNORECASE).strip()
 
-    # Dynamic human delay simulating online/offline human texting patterns
-    rand_val = random.random()
+    # Snappy and natural human delays
     if is_busy:
-        delay = random.uniform(180.0, 600.0)  # 3m to 10m offline pause when user tells her to text later/work
+        delay = random.uniform(15.0, 30.0)
     elif is_cold or mood in ("annoyed", "sulking"):
-        delay = random.uniform(25.0, 90.0)    # 25s to 1.5m pause for cold replies
+        delay = random.uniform(10.0, 20.0)
     else:
-        if rand_val < 0.35:
-            delay = random.uniform(12.0, 35.0)  # 12s - 35s active chat
-        elif rand_val < 0.80:
-            delay = random.uniform(45.0, 180.0) # 45s - 3m busy pause
-        else:
-            delay = random.uniform(240.0, 540.0)# 4m - 9m offline pause
+        delay = random.uniform(3.0, 12.0)
 
     print(f"[Human Reply Delay]: Pausing {int(delay)} seconds before replying to Chat ID {chat_id}...", flush=True)
 
@@ -882,7 +876,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_msg = update.message.reply_to_message
         quoted_body = (reply_msg.text or reply_msg.caption or "").strip()
         if quoted_body:
-            quoted_info = f'[Replying to message: "{quoted_body[:80]}"] '
+            quoted_info = f'[Replying to message: "{quoted_body[:180]}"] '
 
     full_text_entry = f"{quoted_info}{raw_user_text}"
     print(f"[Telegram Message Received]: Chat ID: {chat_id} | Text: {full_text_entry}", flush=True)
