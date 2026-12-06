@@ -197,7 +197,7 @@ async def load_memory():
         return data
 
 
-async def save_memory(data):
+async def save_memory(data, log_last_msg: bool = False):
     async with memory_lock:
         save_memory_to_disk(data)
         if supabase_client:
@@ -215,7 +215,7 @@ async def save_memory(data):
                 }
                 supabase_client.table("bot_state").upsert(state_payload).execute()
 
-                if data.get("history"):
+                if log_last_msg and data.get("history"):
                     last_msg = data["history"][-1]
                     supabase_client.table("chat_logs").insert({
                         "role": last_msg.get("role", "user"),
@@ -427,7 +427,7 @@ def _call_freellmapi(messages, temperature, max_tokens):
                 return text, model_name
         except Exception as e:
             err_str = str(e)
-            if any(code in err_str for code in ("401", "402", "404", "405", "429")):
+            if any(code in err_str for code in ("401", "402", "403", "404", "405")):
                 disabled_providers.add("FreeLLMAPI")
             print(f"[FreeLLMAPI Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
@@ -450,7 +450,7 @@ def _call_groq(messages, temperature, max_tokens):
                 return text, model_name
         except Exception as e:
             err_str = str(e)
-            if any(code in err_str for code in ("401", "402", "403", "429")):
+            if any(code in err_str for code in ("401", "402", "403", "404", "405")):
                 disabled_providers.add("Groq")
             print(f"[Groq Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
@@ -473,7 +473,7 @@ def _call_openai(messages, temperature, max_tokens):
                 return text, model_name
         except Exception as e:
             err_str = str(e)
-            if any(code in err_str for code in ("401", "402", "429", "insufficient_quota", "credit_balance_exhausted")):
+            if any(code in err_str for code in ("401", "402", "403", "404", "405", "insufficient_quota", "credit_balance_exhausted")):
                 disabled_providers.add("OpenAI")
             print(f"[OpenAI Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
@@ -501,7 +501,7 @@ def _call_gemini(messages, temperature, max_tokens):
                 return text, model_name
         except Exception as e:
             err_str = str(e)
-            if any(code in err_str for code in ("401", "402", "403", "429")):
+            if any(code in err_str for code in ("401", "402", "403", "404", "405")):
                 disabled_providers.add("Gemini")
             print(f"[Gemini Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
@@ -524,7 +524,7 @@ def _call_openrouter(messages, temperature, max_tokens):
                 return text, model_name
         except Exception as e:
             err_str = str(e)
-            if any(code in err_str for code in ("401", "402", "429")):
+            if any(code in err_str for code in ("401", "402", "403", "404", "405")):
                 disabled_providers.add("OpenRouter")
             print(f"[OpenRouter Warning ({model_name})]: {err_str[:90]}", flush=True)
             continue
@@ -805,7 +805,7 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
         update_mood_from_state(mem)
         mem["history"].append({"role": "user", "text": joined_user_text})
         mem["history"] = mem["history"][-24:]
-        await save_memory(mem)
+        await save_memory(mem, log_last_msg=True)
 
         messages = [{"role": "system", "content": build_system_prompt(mem, is_proactive=False, current_user_input=joined_user_text)}]
         for m in mem["history"][-12:]:
@@ -820,7 +820,7 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
 
         mem["history"].append({"role": "bot", "text": reply_text.replace(" ||| ", " ")})
         mem["history"] = mem["history"][-24:]
-        await save_memory(mem)
+        await save_memory(mem, log_last_msg=True)
 
         # Check if voice requested or ~15% random chance
         combined_lower = combined_raw_text.lower()
@@ -1002,7 +1002,7 @@ async def daily_scenario_and_proactive_job(app):
             mem["unanswered_proactive_count"] = mem.get("unanswered_proactive_count", 0) + 1
             mem["history"].append({"role": "bot", "text": pro_text})
             mem["history"] = mem["history"][-24:]
-            await save_memory(mem)
+            await save_memory(mem, log_last_msg=True)
 
             print(f"[Proactive Opener Sent to {chat_id_str}]: {pro_text}", flush=True)
             return
@@ -1015,7 +1015,7 @@ async def daily_scenario_and_proactive_job(app):
         )
 
     # Persist active scenario when proactive opener is skipped
-    await save_memory(mem)
+    await save_memory(mem, log_last_msg=False)
 
 
 async def health_check_handler(request):
@@ -1048,13 +1048,6 @@ def main():
         return
 
     print("Starting Nidhi Telegram Bot application...", flush=True)
-
-    try:
-        loop = asyncio.get_event_loop()
-    except Exception:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
