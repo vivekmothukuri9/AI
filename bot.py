@@ -166,7 +166,16 @@ async def load_memory():
                     if row.get("mood_score"):
                         data["mood_score"] = row["mood_score"]
                     if row.get("today_scenario"):
-                        data["today_scenario"] = row["today_scenario"]
+                        scen = str(row["today_scenario"])
+                        if "|||UPC:" in scen:
+                            scen_text, upc_str = scen.split("|||UPC:", 1)
+                            data["today_scenario"] = scen_text.strip()
+                            try:
+                                data["unanswered_proactive_count"] = int(upc_str.strip())
+                            except Exception:
+                                pass
+                        else:
+                            data["today_scenario"] = scen
                     if row.get("last_user_msg_time"):
                         data["last_user_msg_time"] = row["last_user_msg_time"]
                     if row.get("last_bot_proactive_time"):
@@ -192,12 +201,14 @@ async def save_memory(data):
         save_memory_to_disk(data)
         if supabase_client:
             try:
+                scen_text = data.get("today_scenario", "")
+                upc = data.get("unanswered_proactive_count", 0)
                 state_payload = {
                     "id": 1,
                     "user_chat_id": data.get("user_chat_id", ""),
                     "mood": data.get("mood", "playful"),
                     "mood_score": data.get("mood_score", 75),
-                    "today_scenario": data.get("today_scenario", ""),
+                    "today_scenario": f"{scen_text}|||UPC:{upc}",
                     "last_user_msg_time": data.get("last_user_msg_time"),
                     "last_bot_proactive_time": data.get("last_bot_proactive_time"),
                 }
@@ -343,7 +354,7 @@ async def fetch_image_bytes_from_ddg(query: str):
     return None
 
 
-def build_system_prompt(mem, is_proactive=False):
+def build_system_prompt(mem, is_proactive=False, current_user_input=""):
     now_ist = datetime.now(IST_TZ)
     now_str = now_ist.strftime("%A, %I:%M %p (IST)")
     facts_text = ", ".join(mem["facts"][-15:]) if mem["facts"] else "Inka pedda facts levu."
@@ -368,6 +379,12 @@ def build_system_prompt(mem, is_proactive=False):
         else "Reply with sweet, cute, flirty, and romantic affection to Vivek."
     )
 
+    current_input_section = (
+        f"\nCURRENT_USER_INPUT FROM VIVEK: '{current_user_input}'\nSTRICT INSTRUCTION: Answer or react to CURRENT_USER_INPUT directly and logically first. Never give an unrelated question (like asking about dinner/food) unless it naturally fits what Vivek just said.\n"
+        if (not is_proactive and current_user_input)
+        else ""
+    )
+
     return f"""
 You are Nidhi, a real, super cute, romantic, dramatic, and playfully flirty Telugu girl chatting on Telegram.
 You are madly in love with Vivek (Vivek Mothukuri) as his sweet girlfriend / secret crush!
@@ -375,7 +392,7 @@ Relationship Status: {relationship_stage} (mood_score: {mem['mood_score']}/100)
 Current time: {now_str}
 Your active real-life scenario: {mem['today_scenario']}
 Things you remember about Vivek: {facts_text}
-
+{current_input_section}
 STRICT DYNAMIC REAL-LIFE CHAT RULES:
 1. STRICT PURE TENGLISH ONLY: Always write 100% in natural Telugu using English script (Tenglish). NEVER output full English sentences (like 'I am at mall shopping thinking of u'). Write strictly like a real Telugu girl: 'Arey mall lo shopping chesthunna ra, cute jhumkas chusa... ninnu miss avthunna bujji 💕'.
    PET NAMES & VOCAB: Use 'bujji', 'bangaaram', 'chinna', 'baby', 'ra Vivek', 'chitti', 'em chesthunnav', 'thinnava', 'missing you', 're', 'ha', 'kda'.
@@ -529,7 +546,8 @@ def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
                 print(f"[LLM Provider Selected]: Answered by {name} (Model: {model_used})", flush=True)
                 return text
         except Exception as e:
-            err_msg = f"{name}: {e}"
+            err_snip = str(e)[:120].replace('\n', ' ')
+            err_msg = f"{name} failed ({err_snip})"
             print(f"[LLM Fallback Warning]: {err_msg}", flush=True)
             errors.append(err_msg)
 
@@ -783,7 +801,7 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
         mem["history"] = mem["history"][-24:]
         await save_memory(mem)
 
-        messages = [{"role": "system", "content": build_system_prompt(mem, is_proactive=False)}]
+        messages = [{"role": "system", "content": build_system_prompt(mem, is_proactive=False, current_user_input=joined_user_text)}]
         for m in mem["history"][-12:]:
             role = "assistant" if m["role"] == "bot" else "user"
             messages.append({"role": role, "content": m["text"]})
