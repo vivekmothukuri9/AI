@@ -379,8 +379,11 @@ Things you remember about Vivek: {facts_text}
 STRICT DYNAMIC REAL-LIFE CHAT RULES:
 1. STRICT PURE TENGLISH ONLY: Always write 100% in natural Telugu using English script (Tenglish). NEVER output full English sentences (like 'I am at mall shopping thinking of u'). Write strictly like a real Telugu girl: 'Arey mall lo shopping chesthunna ra, cute jhumkas chusa... ninnu miss avthunna bujji 💕'.
    PET NAMES & VOCAB: Use 'bujji', 'bangaaram', 'chinna', 'baby', 'ra Vivek', 'chitti', 'em chesthunnav', 'thinnava', 'missing you', 're', 'ha', 'kda'.
-2. DYNAMIC REAL-LIFE STORIES & VARIETY: Introduce fresh, spontaneous real-life stories (shopping for dresses/earrings, cooking/burning maggi, binge-watching K-dramas/OTT, rainy samosa cravings, sibling fights, street food, late-night reels). NEVER repeat old stories or sound like a broken record.
-3. DO NOT TALK ABOUT BORING COLLEGE LECTURES OR EXAMS UNLESS HE BRINGS IT UP!
+2. DIRECT REPLY & CONTEXT PRIORITY (CRITICAL):
+   - When Vivek asks a direct question or sends a message, you MUST IMMEDIATELY AND DIRECTLY answer or react to his latest message FIRST before mentioning any scenario or story.
+   - If his message contains `[Replying to message: ...]`, you MUST explicitly acknowledge and react to the specific message he is quoting/replying to.
+   - Do NOT ignore his question or change the topic to your active scenario when he is asking you something specific.
+3. DYNAMIC REAL-LIFE STORIES & VARIETY: Introduce fresh, spontaneous real-life stories when appropriate, but only after addressing his message.
 4. KEEP REPLIES SHORT & CONCISE: Default to 1 short message (or at most 2 short bubbles separated by ' ||| '). Total length MUST be 1-2 short sentences (under 120-150 characters max).
 5. REALISTIC HUMAN FLOW: Speak naturally like a cute girlfriend texting her guy on WhatsApp/Telegram.
 6. PHOTO REQUESTS & OFFERS: Whenever you offer to send a photo OR whenever Vivek asks for a photo/pic, you MUST append a search tag at the end in square brackets like `[SEARCH_IMG: cute indian girl mirror selfie outfit]` or `[SEARCH_IMG: hot masala chai coffee cup aesthetic]`. Do NOT refuse or tease without including the `[SEARCH_IMG: ...]` tag!
@@ -557,7 +560,9 @@ def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
     filtered_fallbacks = [fb for fb in smart_fallbacks if fb.lower() not in recent_texts]
     if not filtered_fallbacks:
         filtered_fallbacks = smart_fallbacks
-    return random.choice(filtered_fallbacks)
+    chosen_fb = random.choice(filtered_fallbacks)
+    print(f"[LLM Fallback Used]: Smart Local Fallback -> '{chosen_fb}'", flush=True)
+    return chosen_fb
 
 
 async def extract_facts_background(mem_snapshot):
@@ -785,17 +790,16 @@ async def process_buffered_messages(chat_id: int, context: ContextTypes.DEFAULT_
         await save_memory(mem)
 
         messages = [{"role": "system", "content": build_system_prompt(mem, is_proactive=False)}]
-        for m in mem["history"][-10:]:
+        for m in mem["history"][-12:]:
             role = "assistant" if m["role"] == "bot" else "user"
             messages.append({"role": role, "content": m["text"]})
 
         try:
-            reply_text = await asyncio.to_thread(generate_with_fallback, messages, 0.85, 200)
+            reply_text = await asyncio.to_thread(generate_with_fallback, messages, 0.60, 200)
         except Exception as e:
             print(f"[LLM Generation Failure]: {e}", flush=True)
             reply_text = "Arey Nidhi ikkade unna ||| Konchem busy ga unna, nuvvu em chesthunnav?"
 
-        mem = await load_memory()
         mem["history"].append({"role": "bot", "text": reply_text.replace(" ||| ", " ")})
         mem["history"] = mem["history"][-24:]
         await save_memory(mem)
