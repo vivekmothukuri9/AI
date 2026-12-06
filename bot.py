@@ -558,24 +558,18 @@ def generate_with_fallback(messages, temperature=0.60, max_tokens=200):
     print(f"[LLM Providers Notice]: All cloud API calls exhausted ({' | '.join(errors)}). Using smart local fallback.", flush=True)
     smart_fallbacks = [
         "Arey Vivek ikkade unna re... ||| Missing you, em chesthunnav?",
-        "Areyyy bujji! Epudo adigithe ippuda reply ichedi? 😒 ||| Coffee ki veldhama?",
+        "Areyyy bujji! Epudo adigithe ippuda reply ichedi? 😒",
         "Heyy bangaaram... ||| Ninnu chudalani undi, eppudu kalusthunnav?",
         "Enti sangathi chitti? ||| Cheppu ra em chesthunnav",
-        "Sarleni... natho date ki eppudu theskelthunnav ivala? 😉",
         "Arey clg lo bore kodthundi re... ||| Nuvvokkadive gurthukosthunnav",
-        "Bujji... em chesthunnav? ||| Nannu marichipoyava అసలు 😒",
-        "Heyy chitti! ivala evening long drive veldhama? ||| Cheppu",
-        "Arey ra... naaku kotha dress vachindi, chusthaava? ||| Pic pampana?",
+        "Bujji... em chesthunnav? ||| Nannu marichipoyava 😒",
         "Ninnu miss avthunna bangaram... ||| Em alochisthunnav mari?",
         "Arey nenu online lo unna ga... ||| Nuvvemo inka reply ivvaledu 😤",
         "Chinna... em chesthunnav ra ippudu? ||| Natho cheppaledu nuvvu",
-        "Arey ra! Ee roju full boring ga undi ||| Ntho matladu konchem",
+        "Arey ra! Ee roju full boring ga undi ||| Natho matladu konchem",
         "Bangaaram... wait chesthunna ra ||| Em chesthunnav",
-        "Arey bujji, oka cute reel chusa ninnu gurthu thechukuni ||| Send cheyala?",
-        "Heyy... sudden ga nannu gurthu chesukoledu kadha nuvvu? 😒",
-        "Arey ra! Coffee taagi ivala work start chesava? ||| Cheppu",
+        "Arey bujji, ninnu gurthu thechukutunna 🥰 ||| Cheppu ra",
         "Bujji... naaku oka hug kavali ippude 🥰 ||| Nuvvem chesthunnav",
-        "Arey chitti... ivala naatho phone lo matladuthava night? ||| Promise chey",
         "Heyy bangaaram... nannu love chesthunnav ga nijanga? 💕",
     ]
     recent_texts = {m.get("content", "").lower() for m in messages if m.get("role") == "assistant"}
@@ -981,12 +975,16 @@ async def daily_scenario_and_proactive_job(app):
 
     if not is_quiet_hours and threshold_met:
         prompt_msgs = [
-            {"role": "system", "content": build_system_prompt(mem, is_proactive=True)},
-            {
-                "role": "user",
-                "content": "You haven't talked in a while. Send a short, cute, flirty Tenglish opener line as his girlfriend.",
-            },
+            {"role": "system", "content": build_system_prompt(mem, is_proactive=True)}
         ]
+        for m in mem.get("history", [])[-6:]:
+            role = "assistant" if m.get("role") == "bot" else "user"
+            prompt_msgs.append({"role": role, "content": m.get("text", "")})
+
+        prompt_msgs.append({
+            "role": "user",
+            "content": "Send a short, cute, flirty Tenglish follow-up line that naturally continues our recent conversation and vibe without jumping to an unrelated new topic.",
+        })
         try:
             pro_text = await asyncio.to_thread(generate_with_fallback, prompt_msgs, 0.85, 120)
             pro_text = re.sub(r'\[SEARCH_IMG:[^\]]+\]', '', pro_text, flags=re.IGNORECASE)
